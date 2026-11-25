@@ -47,12 +47,12 @@ EXACT_METHODS = {'binomial', 'mcnemar', 'fisher'}
 
 
 class UndefinedStatistic(ValueError):
-    """The data define a valid comparison, but the statistic cannot be estimated."""
+    """Проверка применима к данным, но значение статистики вычислить невозможно."""
 
 
 @dataclass(frozen=True)
 class NerMatching:
-    """Entity types and matching rules used to count NER errors per document."""
+    """Типы сущностей и правила их сопоставления для расчёта ошибок NER по документам."""
 
     entity_types: tuple[str, ...] | None
     exact: bool
@@ -61,7 +61,7 @@ class NerMatching:
 
 @dataclass(frozen=True)
 class Hypothesis:
-    """Metric definition, input column and reference for one comparison."""
+    """Метрика, столбец данных и порог для одной проверки гипотезы."""
 
     label: str
     kind: str
@@ -73,7 +73,7 @@ class Hypothesis:
 
 @dataclass(frozen=True)
 class Comparison:
-    """An aligned comparison and the statistic evaluated on each resample."""
+    """Сопоставленные выборки и статистика для расчёта на каждой перевыборке."""
 
     a: pd.DataFrame
     b: pd.DataFrame | None
@@ -83,14 +83,14 @@ class Comparison:
     alternative: str
 
     def estimate(self, a, b):
-        """Return the absolute value or the difference A − B."""
+        """Возвращает значение метрики одной модели или разность A − B."""
         value_a = self.statistic(a)
         return value_a if b is None else value_a - self.statistic(b)
 
 
 @dataclass(frozen=True)
 class Inference:
-    """Inferential results for one method and the displayed estimate."""
+    """Статистический вывод и оценка эффекта для одного метода."""
 
     p_value: float
     estimate: float
@@ -100,7 +100,7 @@ class Inference:
 
 
 def metric_kind(name):
-    """Resolve the supported metric names while keeping custom metrics intact."""
+    """Приводит поддерживаемые названия метрик к единому виду и сохраняет ключи пользовательских метрик."""
     name = name.strip().lower().replace('-', '_')
     return METRIC_ALIASES.get(name, name)
 
@@ -625,7 +625,7 @@ def _p_value_color(p_value, threshold):
 
 
 def report_significance(results, *, is_info, semaphore_threshold, significance_level, cache_version=CACHE_VERSION):
-    """Render computed comparisons and carry their calculation version into the cache."""
+    """Формирует отчёт и сохраняет версию расчёта вместе с результатами."""
     rows = pd.DataFrame(
         {
             'Метрика': row['metric'],
@@ -717,7 +717,7 @@ def run_significance(
     is_info,
     semaphore_threshold,
 ):
-    """Evaluate and render all requested hypotheses for the GenAI v4 test."""
+    """Проверяет заданные гипотезы и формирует отчёт теста 5.3.4."""
     _validate_options(alternative, significance_level, iterations, ci_type)
     if isinstance(methods, str):
         methods = (methods,)

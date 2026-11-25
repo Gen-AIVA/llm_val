@@ -16,13 +16,13 @@ from llm_val.scorer.NerScorer import NerScorer
 from llm_val.scorer.UniversalScorer import UniversalScorer
 from llm_val.utils.metrics import METRICS
 from llm_val.utils.ner_metrics import NER_METRICS, ner_metrics_exact_match_macro_f1, ner_metrics_exact_match_micro_f1
-from llm_val.val_test.model_quality.stat_significance_v4 import _p_value_color
+from llm_val.val_test.model_quality.stat_significance import _p_value_color
 from llm_val.val_test.model_quality.valtest_stat_significance import valtest_stat_significance
 
 
 @pytest.fixture(autouse=True)
 def close_figures():
-    """Close plots after each test."""
+    """Закрывает графики после каждого теста."""
     yield
     plt.close('all')
 
@@ -60,7 +60,7 @@ def _comparison(a, **kwargs):
     ],
 )
 def test_exact_threshold(metric, denominator, numerator):
-    """Use the success count and denominator specific to each metric."""
+    """Проверяет число успехов и знаменатель для каждой метрики."""
     a, _ = _binary_data()
     if metric == 'precision':
         denominator = int(a.model_answer.sum())
@@ -73,7 +73,7 @@ def test_exact_threshold(metric, denominator, numerator):
 
 @pytest.mark.parametrize('metric', ['accuracy', 'recall'])
 def test_exact_paired_alignment(metric):
-    """Compute discordances after matching stable IDs, regardless of row order."""
+    """Проверяет расчёт расхождений после сопоставления объектов по ID."""
     a, b = _binary_data()
     result = _comparison(
         a, metric_agg=metric, same_questions=True, extra_samplers={'B': _sampler(b.sample(frac=1, random_state=19))}
@@ -91,7 +91,7 @@ def test_exact_paired_alignment(metric):
 
 @pytest.mark.parametrize('metric', ['accuracy', 'precision', 'recall'])
 def test_exact_independent(metric):
-    """Use the contingency table for the requested metric and direction."""
+    """Сверяет таблицу сопряжённости для выбранной метрики и направления."""
     a, b = _binary_data()
     b = b.iloc[10:]
     result = _comparison(a, metric_agg=metric, extra_samplers={'B': _sampler(b)}, alternative='less')
@@ -130,7 +130,7 @@ def _gradient_and_counts(data, metric):
     ],
 )
 def test_delta_covariance(metric, mode):
-    """Cross-check the influence-function calculation with covariance of totals."""
+    """Сверяет расчёт через функцию влияния с ковариацией суммарных счётчиков."""
     a, b = _binary_data()
     value_a, gradient_a, counts_a = _gradient_and_counts(a, metric)
     if mode == 'threshold':
@@ -164,7 +164,7 @@ def test_delta_covariance(metric, mode):
 
 @pytest.mark.parametrize(('size', 'available'), [(99, False), (100, False), (101, True)])
 def test_observation_boundary(size, available):
-    """The threshold is strict and the semaphore is informational in every case."""
+    """Проверяет строгую границу размера выборки и серый светофор."""
     a, _ = _binary_data()
     row = _comparison(a.iloc[:size], metric_agg='accuracy')
     assert (row['p_value'] is not None) is available
@@ -174,7 +174,7 @@ def test_observation_boundary(size, available):
 
 
 def test_missing_counter_and_pair_ids():
-    """Undefined values and invalid pairing get distinct outcomes."""
+    """Проверяет обработку неопределённой метрики и неверного сопоставления пар."""
     a, b = _binary_data()
     a['model_answer'] = 0
     row = _comparison(a, metric_agg='precision')
@@ -189,7 +189,7 @@ def test_missing_counter_and_pair_ids():
 
 
 def test_clustered_counts_fall_back_to_bootstrap():
-    """Resample documents when their entities are clustered."""
+    """Проверяет бутстрэп по документам с несколькими сущностями."""
     counts = pd.DataFrame({'TP': np.tile([2, 3], 65), 'FP': np.tile([0, 2], 65), 'FN': 1})
     row = _comparison(counts, metric_agg='recall', value_threshold=0.7, bootstrap=True)
     assert row['method_id'] == 'bootstrap'
@@ -199,7 +199,7 @@ def test_clustered_counts_fall_back_to_bootstrap():
 
 @pytest.mark.parametrize('true_positives', [1, 2])
 def test_bootstrap_cannot_estimate_precision_from_one_informative_object(true_positives):
-    """Keep exact inference where available and report why bootstrap is unavailable."""
+    """Проверяет точный критерий и причину недоступности бутстрэпа."""
     counts = pd.DataFrame({'TP': [true_positives] + [0] * 100, 'FP': 0, 'FN': 0})
     result = valtest_stat_significance(
         _sampler(counts),
@@ -225,7 +225,7 @@ def test_bootstrap_cannot_estimate_precision_from_one_informative_object(true_po
 
 
 def test_bootstrap_does_not_use_only_defined_resamples():
-    """Undefined resamples leave the empirical tail unavailable."""
+    """Проверяет недоступность бутстрэп-оценки при неопределённых перевыборках."""
     counts = pd.DataFrame({'TP': [1, 0] + [0] * 99, 'FP': [0, 1] + [0] * 99, 'FN': 0})
     row = _comparison(counts, metric_agg='precision', methods=['bootstrap'], random_state=7)
     assert row['p_value'] is None
@@ -234,7 +234,7 @@ def test_bootstrap_does_not_use_only_defined_resamples():
 
 
 def test_exact_comparison_keeps_p_value_when_bootstrap_interval_is_unavailable():
-    """A sparse confidence interval does not invalidate exact inference."""
+    """Проверяет вывод точного p-value при недоступном доверительном интервале."""
     a = pd.DataFrame({'TP': [1] + [0] * 100, 'FP': 0, 'FN': 0})
     b = pd.DataFrame({'TP': 0, 'FP': [1] + [0] * 100, 'FN': 0})
     row = _comparison(a, metric_agg='precision', extra_samplers={'B': _sampler(b)})
@@ -245,7 +245,7 @@ def test_exact_comparison_keeps_p_value_when_bootstrap_interval_is_unavailable()
 
 
 def test_mean_methods_and_retained_plots():
-    """Report agreed methods and analytic and resampled intervals in one result."""
+    """Проверяет вывод нескольких методов, доверительных интервалов и графика в одном отчёте."""
     a = pd.DataFrame({'score': np.linspace(0.3, 0.9, 125)})
     result = valtest_stat_significance(
         _sampler(a), main_column='score', bootstrap=True, bootstrap_iterations=40, value_threshold=0.55
@@ -259,7 +259,7 @@ def test_mean_methods_and_retained_plots():
 
 
 def test_constant_mean_at_threshold_has_no_significant_improvement():
-    """Rounding of a constant sample must not produce a false rejection."""
+    """Проверяет равенство порогу на постоянной выборке с учётом округления."""
     a = pd.DataFrame({'score': np.full(150, 0.7)})
     result = valtest_stat_significance(
         _sampler(a), main_column='score', value_threshold=0.7, bootstrap=True,
@@ -275,7 +275,7 @@ def test_constant_mean_at_threshold_has_no_significant_improvement():
 
 
 def test_bootstrap_precision_difference_at_threshold_counts_as_tie():
-    """Treat 0.8 − 0.7 as the specified margin of 0.1 within floating-point error."""
+    """Проверяет равенство разности 0.8 − 0.7 порогу 0.1 с учётом округления."""
     a = pd.DataFrame({'tp': [8] * 125, 'fp': [2] * 125, 'fn': [0] * 125})
     b = a.assign(tp=7, fp=3)
     row = _comparison(
@@ -289,7 +289,7 @@ def test_bootstrap_precision_difference_at_threshold_counts_as_tie():
 
 
 def test_mean_comparison_methods():
-    """Use the configured margin consistently in Wilcoxon and Welch."""
+    """Проверяет применение порога разности в критериях Уилкоксона и Уэлча."""
     ids = np.arange(125)
     a = pd.DataFrame({'session_id': ids, 'score': np.linspace(0.3, 0.9, len(ids))})
     b = pd.DataFrame({'session_id': ids, 'score': np.linspace(0.2, 0.87, len(ids))})
@@ -310,7 +310,7 @@ def test_mean_comparison_methods():
 
 @pytest.mark.parametrize(('paired', 'default_method'), [(False, 'welch'), (True, 'wilcoxon')])
 def test_bootstrap_alternative_does_not_depend_on_other_methods(paired, default_method):
-    """Keep the same mean-score hypothesis in one- and two-method reports."""
+    """Проверяет одинаковую альтернативу в отчёте с одним и двумя методами."""
     a = pd.DataFrame({'session_id': np.arange(125), 'score': np.linspace(0.75, 0.85, 125)})
     b = a.assign(score=np.linspace(0.60, 0.70, len(a)))
     params = {
@@ -325,7 +325,7 @@ def test_bootstrap_alternative_does_not_depend_on_other_methods(paired, default_
 
 
 def test_wilcoxon_treats_pairs_at_margin_as_ties():
-    """A rounding error in every paired difference is compatible with H0."""
+    """Проверяет обработку парных разностей, равных порогу с точностью округления."""
     a = pd.DataFrame({'session_id': np.arange(125), 'score': 0.8})
     b = a.assign(score=0.7)
     row = _comparison(
@@ -337,7 +337,7 @@ def test_wilcoxon_treats_pairs_at_margin_as_ties():
 
 
 def test_paired_effect_uses_signed_difference_for_unsigned_scores():
-    """Keep the effect, confidence interval and p-value consistent for uint scores."""
+    """Проверяет эффект, интервал и p-value для беззнаковых оценок."""
     a = pd.DataFrame({'session_id': np.arange(125), 'score': np.zeros(125, dtype=np.uint8)})
     b = a.assign(score=np.ones(len(a), dtype=np.uint8))
     result = valtest_stat_significance(
@@ -351,7 +351,7 @@ def test_paired_effect_uses_signed_difference_for_unsigned_scores():
 
 
 def test_large_common_offset_is_removed_before_mean_comparison():
-    """Keep a difference of one at a common score level of 10**16."""
+    """Проверяет разность средних, равную единице, при общем уровне 10**16."""
     a = pd.DataFrame({'score': np.repeat([1e16, 1e16 + 2], 64)})
     b = a.assign(score=1e16)
     result = valtest_stat_significance(
@@ -366,7 +366,7 @@ def test_large_common_offset_is_removed_before_mean_comparison():
 
 @pytest.mark.parametrize('compare_versions', [False, True])
 def test_repeated_objects_are_rejected_in_independent_samples(compare_versions):
-    """Repeated scores for ten IDs cannot be counted as 150 independent observations."""
+    """Проверяет отклонение повторяющихся ID в выборках."""
     a = pd.DataFrame({'session_id': np.repeat(np.arange(10), 15), 'metric_value': np.tile([0, 1, 1], 50)})
     if compare_versions:
         kwargs = {'extra_samplers': {'B': _sampler(a)}}
@@ -378,7 +378,7 @@ def test_repeated_objects_are_rejected_in_independent_samples(compare_versions):
 
 
 def test_named_index_and_explicit_identifier_are_treated_as_ids():
-    """Check named object indices and exclude an ID column from a mean score."""
+    """Проверяет именованный индекс и исключение столбца ID из среднего."""
     a = pd.DataFrame({'object_key': np.arange(128), 'score': np.linspace(0, 1, 128)})
     row = _comparison(a, id_column='object_key')
     assert row['estimate'] == pytest.approx(0.5)
@@ -389,7 +389,7 @@ def test_named_index_and_explicit_identifier_are_treated_as_ids():
 
 @pytest.mark.parametrize('bootstrap', [False, True])
 def test_saved_mean_p_value_preserves_the_legacy_report(bootstrap):
-    """A legacy scalar can be displayed even with the source sampler present."""
+    """Проверяет вывод сохранённого p-value прежнего формата при наличии семплера."""
     a = pd.DataFrame({'score': np.linspace(0, 1, 125)})
     result = valtest_stat_significance(
         _sampler(a), main_column='score', value_threshold=0.65, p_value=0.001, bootstrap=bootstrap,
@@ -401,7 +401,7 @@ def test_saved_mean_p_value_preserves_the_legacy_report(bootstrap):
 
 
 def test_saved_v4_comparisons_are_reused_with_sampler():
-    """Recreate the statistical table and the figure from the cached comparisons."""
+    """Проверяет восстановление таблицы и графика по сохранённым сравнениям."""
     a = pd.DataFrame({'score': np.linspace(0.3, 0.9, 125)})
     original = valtest_stat_significance(_sampler(a), main_column='score', significance_level=0.05)
     saved = original['precomputed']
@@ -418,7 +418,7 @@ def test_saved_v4_comparisons_are_reused_with_sampler():
 
 
 def test_custom_metric_paired_bootstrap():
-    """Preserve the paired effect and resample both versions together."""
+    """Проверяет совместный бутстрэп обеих версий и оценку парного эффекта."""
     ids = np.arange(125)
     a = pd.DataFrame({'session_id': ids, 'score': np.linspace(0.1, 0.8, len(ids))})
     b = a.assign(score=a.score - 0.1).sample(frac=1, random_state=3)
@@ -437,7 +437,7 @@ def test_custom_metric_paired_bootstrap():
 
 
 def test_stage_call_contract_and_additional_thresholds():
-    """Keep the normal Sampler call and expose individual metrics in the report."""
+    """Проверяет штатный вызов с семплером и вывод отдельных метрик в отчёт."""
     a, _ = _binary_data()
     sampler = BinaryClassSampler(a.rename(columns={'true_answer': 'label', 'session_id': 'text'}))
     result = valtest_stat_significance(
@@ -457,7 +457,7 @@ def test_stage_call_contract_and_additional_thresholds():
 
 
 def test_additional_threshold_uses_its_own_alternative():
-    """A lower-tail primary hypothesis leaves the Recall threshold upper-tailed."""
+    """Проверяет верхнюю альтернативу для Recall при нижней альтернативе основной проверки."""
     data = pd.DataFrame(
         {'score': [2, 3, 4, 3, 5] * 24, 'true_answer': [0, 0, 1, 1, 1] * 24, 'model_answer': [0, 1, 1, 1, 0] * 24}
     )
@@ -475,7 +475,7 @@ def test_additional_threshold_uses_its_own_alternative():
 
 
 def test_additional_threshold_does_not_replace_primary_threshold():
-    """Report two thresholds for one metric and keep the primary result first."""
+    """Проверяет вывод двух порогов одной метрики и порядок результатов."""
     a, _ = _binary_data()
     result = valtest_stat_significance(
         _sampler(a), metric_agg='f1', value_threshold=0.7, metric_thresholds={'F1': 0.55}
@@ -486,7 +486,7 @@ def test_additional_threshold_does_not_replace_primary_threshold():
 
 
 def test_additional_threshold_reuses_same_scorer_formula():
-    """Keep a custom F1 definition on both thresholds, including alias keys."""
+    """Проверяет применение пользовательской формулы F1 для обоих порогов."""
     data = pd.DataFrame({'text': np.arange(120), 'label': [0] * 90 + [1] * 30, 'model_answer': [0] * 110 + [1] * 10})
     scorer = BinaryClassScorer({'f1_score': {'call': partial(f1_score, average='macro'), 'is_singlecol': False}})
     result = valtest_stat_significance(
@@ -507,7 +507,7 @@ def test_additional_threshold_reuses_same_scorer_formula():
 
 
 def test_additional_accuracy_uses_binary_scores_with_mean_scorer():
-    """A primary scorer column is independent from the additional Accuracy column."""
+    """Проверяет выбор отдельного столбца с бинарными оценками для Accuracy."""
     data = pd.DataFrame({'latency': [1, 2, 3] * 40, 'metric_value': [1, 1, 0] * 40})
     result = valtest_stat_significance(
         _sampler(data),
@@ -523,7 +523,7 @@ def test_additional_accuracy_uses_binary_scores_with_mean_scorer():
 
 
 def test_second_threshold_matches_explicit_primary_metric_kind():
-    """Preserve the selected Accuracy column across thresholds."""
+    """Проверяет применение выбранного столбца Accuracy для обоих порогов."""
     data = pd.DataFrame({'correctness': [1] * 108 + [0] * 12, 'metric_value': [1] * 24 + [0] * 96})
     result = valtest_stat_significance(
         _sampler(data),
@@ -537,7 +537,7 @@ def test_second_threshold_matches_explicit_primary_metric_kind():
 
 
 def test_explicit_primary_kind_does_not_override_distinct_additional_metric():
-    """An F1 threshold stays F1 when the primary call explicitly selects Accuracy."""
+    """Проверяет расчёт F1 для дополнительного порога при основной метрике Accuracy."""
     a, _ = _binary_data()
     result = valtest_stat_significance(
         _sampler(a),
@@ -552,7 +552,7 @@ def test_explicit_primary_kind_does_not_override_distinct_additional_metric():
 
 
 def test_second_threshold_accepts_primary_custom_metric_key():
-    """Allow a second business threshold for a metric defined by the caller."""
+    """Проверяет второй бизнес-порог для пользовательской метрики."""
     data = pd.DataFrame({'score': np.linspace(0.3, 0.9, 120)})
     result = valtest_stat_significance(
         _sampler(data),
@@ -569,7 +569,7 @@ def test_second_threshold_accepts_primary_custom_metric_key():
 
 @pytest.mark.parametrize('methods', [['binomial', 'delta'], ['delta']])
 def test_methods_are_selected_per_hypothesis(methods):
-    """Use a compatible configured method or the default for each hypothesis."""
+    """Проверяет выбор подходящего метода для каждой гипотезы."""
     a, _ = _binary_data()
     result = valtest_stat_significance(
         _sampler(a), metric_agg='precision', metric_thresholds={'f1': 0.55}, methods=methods
@@ -578,7 +578,7 @@ def test_methods_are_selected_per_hypothesis(methods):
 
 
 def test_report_justifies_consistent_conclusions_for_one_effect():
-    """Show why two methods support the conclusion for the same hypothesis."""
+    """Проверяет обоснование вывода по одной гипотезе при использовании двух методов."""
     data = pd.DataFrame({'score': np.tile([0.8, 0.9], 60)})
     result = valtest_stat_significance(
         _sampler(data),
@@ -595,7 +595,7 @@ def test_report_justifies_consistent_conclusions_for_one_effect():
 
 
 def test_report_separates_wilcoxon_and_bootstrap_effects():
-    """Distinguish the median paired difference from the mean paired difference."""
+    """Проверяет раздельное отображение медианы и среднего парных разностей."""
     a = pd.DataFrame({'session_id': range(120), 'score': [0.52] * 105 + [0.10] * 15})
     b = a.assign(score=0.5)
     result = valtest_stat_significance(
@@ -628,7 +628,7 @@ def test_report_separates_wilcoxon_and_bootstrap_effects():
     ],
 )
 def test_uses_configured_scorer_for_metric_alias(key, score, estimate, method):
-    """Distinguish the canonical binary F1 callable from macro F1 under the same key."""
+    """Проверяет выбор между бинарной F1 и макроусреднённой F1 с тем же ключом."""
     data = pd.DataFrame({'text': np.arange(120), 'label': [0] * 90 + [1] * 30, 'model_answer': [0] * 110 + [1] * 10})
     sampler = BinaryClassSampler(data)
     scorer = BinaryClassScorer({'f1_score': {'call': score, 'is_singlecol': False}})
@@ -641,7 +641,7 @@ def test_uses_configured_scorer_for_metric_alias(key, score, estimate, method):
 
 
 def test_multi_column_mean_preserves_complete_cases():
-    """Retain the previous row average when multiple scores are supplied."""
+    """Проверяет среднее по строке при наличии нескольких столбцов оценок."""
     a = pd.DataFrame({'a': np.linspace(0.2, 0.8, 125), 'b': np.linspace(0.6, 0.9, 125)})
     a.loc[0, 'a'] = np.nan
     result = _comparison(a)
@@ -650,7 +650,7 @@ def test_multi_column_mean_preserves_complete_cases():
 
 
 def test_standard_mean_respects_scorer_output_selection():
-    """Use the selected criterion with the usual Student method for a mean."""
+    """Проверяет критерий Стьюдента по выбранному выходу объекта Scorer."""
     data = pd.DataFrame({'primary': [1] * 110 + [0] * 10, 'secondary': [0] * 110 + [1] * 10})
     scorer = UniversalScorer(METRICS)
     row = _comparison(data, scorer=scorer, main_metric='single_mean_primary', value_threshold=0.8)
@@ -677,7 +677,7 @@ def _ner_data():
 
 
 def test_ner_native_f1_paired():
-    """Use native document IDs and entity matches with multiplicity."""
+    """Проверяет сопоставление документов по ID и учёт повторов сущностей."""
     data = _ner_data()
     baseline = data.copy()
     baseline['extracted'] = [{'NAME': ['Joe'], 'PLACE': ['Rome']} for _ in range(len(data))]
@@ -694,7 +694,7 @@ def test_ner_native_f1_paired():
 
 @pytest.mark.parametrize('key', ['ner_exact_match_micro_f1', 'ner_partial_match_micro_f1'])
 def test_ner_registered_micro_f1_uses_delta_method(key):
-    """Resolve the library's scorer key and match the configured entity comparison."""
+    """Проверяет ключ штатной метрики и согласованный способ сопоставления сущностей."""
     data = _ner_data()
     sampler = NerSampler(data, ['NAME', 'PLACE'])
     scorer = NerScorer({key: NER_METRICS[key]})
@@ -705,7 +705,7 @@ def test_ner_registered_micro_f1_uses_delta_method(key):
 
 
 def test_ner_custom_macro_f1_scoring():
-    """Resample the native scorer's requested aggregation, including its entity types."""
+    """Проверяет бутстрэп пользовательской агрегации с заданными типами сущностей."""
     data = _ner_data()
     entity_types = ['NAME', 'PLACE']
     scorer = NerScorer({'ner': {'call': ner_metrics_exact_match_macro_f1, 'is_singlecol': False}})
@@ -718,7 +718,7 @@ def test_ner_custom_macro_f1_scoring():
 
 
 def test_version_and_threshold_report_has_excel_cell_types():
-    """Allow several hypotheses with missing values in the same report table."""
+    """Проверяет вывод нескольких гипотез с пропусками в одной таблице отчёта."""
     a, b = _binary_data()
     a['model_answer'] = 0
     result = valtest_stat_significance(
@@ -741,7 +741,7 @@ def test_version_and_threshold_report_has_excel_cell_types():
 
 
 def test_exact_comparison_with_nonzero_margin_uses_object_bootstrap():
-    """A Fisher or McNemar equality test cannot establish a nonzero difference margin."""
+    """Проверяет переход к бутстрэпу при ненулевом пороге разности."""
     a, b = _binary_data()
     row = _comparison(
         a, metric_agg='accuracy', extra_samplers={'B': _sampler(b)}, same_questions=True, comparison_margin=0.05
@@ -765,12 +765,12 @@ def test_exact_comparison_with_nonzero_margin_uses_object_bootstrap():
     ],
 )
 def test_semaphore_increment_boundaries(p_value, expected):
-    """Apply the disjoint v4 bands, including their exact boundaries."""
+    """Проверяет светофор на границах диапазонов p-value."""
     assert _p_value_color(p_value, (0.01, 0.05)) == expected
 
 
 def test_semaphore_mode_keeps_the_same_p_values():
-    """Switch presentation and use the primary result for the overall color."""
+    """Проверяет цвет основной проверки и p-value при смене режима отображения."""
     a, _ = _binary_data()
     kwargs = {'metric_agg': 'accuracy', 'value_threshold': 0.7, 'metric_thresholds': {'recall': 0.98}}
     info = valtest_stat_significance(_sampler(a), **kwargs)
@@ -784,7 +784,7 @@ def test_semaphore_mode_keeps_the_same_p_values():
 
 
 def test_rated_result_is_gray_if_primary_p_value_is_unavailable():
-    """Keep the size rule and record a gray row in ordinary mode."""
+    """Проверяет серый светофор в обычном режиме при недостаточном размере выборки."""
     a, _ = _binary_data()
     rated = valtest_stat_significance(_sampler(a.iloc[:100]), metric_agg='accuracy', is_info=False)
     assert rated['precomputed']['p_value'] is None
@@ -793,7 +793,7 @@ def test_rated_result_is_gray_if_primary_p_value_is_unavailable():
 
 
 def test_rated_result_accepts_existing_custom_thresholds():
-    """Reuse the threshold parameter without affecting calculated significance."""
+    """Проверяет применение заданных границ светофора к рассчитанному p-value."""
     a, _ = _binary_data()
     rated = valtest_stat_significance(
         _sampler(a),

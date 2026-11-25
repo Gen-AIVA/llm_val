@@ -17,7 +17,7 @@ from llm_val.scorer.UniversalScorer import UniversalScorer
 from llm_val.utils.metrics import METRICS
 from llm_val.utils.ner_metrics import NER_METRICS
 from llm_val.utils.report_helper import semaphore_by_threshold
-from llm_val.val_test.model_quality.stat_significance_v4 import (
+from llm_val.val_test.model_quality.stat_significance import (
     CACHE_VERSION,
     TERMS,
     VERSION,
@@ -26,7 +26,7 @@ from llm_val.val_test.model_quality.stat_significance_v4 import (
     report_significance,
     run_significance,
 )
-from llm_val.val_test.model_quality.stat_significance_v4 import metric_kind as normalize_metric_kind
+from llm_val.val_test.model_quality.stat_significance import metric_kind as normalize_metric_kind
 
 
 _BINARY_SCORERS = {'accuracy': accuracy_score, 'precision': precision_score, 'recall': recall_score, 'f1': f1_score}
@@ -40,16 +40,16 @@ def report_valtest_stat_significance(p_value: float,
                                      figure: plt.Figure=None,
                                      is_info: bool=False) -> tp.Dict[str, tp.Any]:
     '''
-    Создание report'а
-    Parameters:
+    Формирует отчёт.
+    Параметры:
         p_value: Значение p-value
         extra_samplers_keys: Названия сравниваемых моделей
-        data_type: Тип данных, на которых производится расчет метрики. Hint: название атрибута в sampler'е
+        data_type: Тип данных, на которых производится расчет метрики. Указывается имя атрибута семплера.
         semaphore_threshold: Границы светофора. Указываются в порядке возрастания
         figure: График с визуализацией доверительных интервалов
         is_info: True, если тест информативный
-    Return:
-        report в соответствии с концепцией llm_val
+    Результат:
+        Отчёт в формате llm_val.
     '''
     samplers_str = '' if not extra_samplers_keys else ' ' + ', '.join(extra_samplers_keys)
     color = 'gray' if is_info else semaphore_by_threshold(value=p_value,
@@ -102,41 +102,49 @@ def valtest_stat_significance(sampler: tp.Optional[tp.Union[Sampler, tp.Dict]],
                               comparisons: tp.Optional[tp.List[tp.Dict[str, tp.Any]]] = None,
                               cached_parameters: tp.Optional[tp.Dict[str, tp.Any]] = None,
                               **kwargs) -> tp.Dict[str, tp.Dict[str, tp.Any]]:
-    """Run GenAI 5.3.4 with the v4 methodology.
+    """Проверяет статистическую значимость по тесту 5.3.4 методики GenAI.
 
-    Set metric_agg or metric_kind to accuracy, precision, recall, f1, single_mean,
-    or custom. Custom metrics use the scorer key given by metric_agg or the
-    supplied calc_metric_fn. Classification metrics use one row per independent
-    object with true_answer/model_answer or TP/FP/FN/TN counts. Set positive_label
-    for binary labels other than 0/1. For accuracy, binary scores are also accepted.
-    For NER, extracted/target entity dictionaries are supported for pooled
-    Precision, Recall and F1 using the sampler's entity_types. Configure the
-    matching mode with ner_exact_match and ner_ignore_repetitions when needed.
-    A configured scorer with a different calculation for a classification
-    alias is evaluated as a custom metric. Use main_metric to select one of
-    several outputs, or set metric_kind explicitly to choose the calculation.
+    Параметр metric_agg или metric_kind задаёт метрику accuracy, precision,
+    recall, f1, single_mean или custom. Для пользовательской метрики
+    используется ключ metric_agg в scorer или функция calc_metric_fn.
+    Для метрик классификации передаётся одна строка на независимый объект
+    с true_answer и model_answer либо со счётчиками TP, FP, FN и TN.
+    Параметр positive_label задаёт положительный класс для бинарных меток
+    с кодировкой, отличной от 0/1. Для Accuracy подходят и бинарные оценки.
 
-    Provide value_threshold for a business threshold and metric_thresholds for
-    additional classification thresholds. For version comparisons, use
-    extra_samplers and comparison_margin. For paired versions also set
-    same_questions=True and provide a common id_column if it cannot be inferred.
-    The default direction is less for comparisons of per-object means and
-    greater for the other cases, regardless of the selected methods.
-    alternative applies to the primary hypothesis. Additional classification
-    thresholds use the upper tail. A second threshold for the primary metric
-    reuses the selected metric definition.
+    Для Precision, Recall и F1 в задачах NER можно передавать словари
+    extracted и target и типы сущностей в entity_types семплера.
+    Режим сопоставления задаётся через ner_exact_match и
+    ner_ignore_repetitions. Если scorer рассчитывает известную метрику
+    по собственной формуле, она обрабатывается как пользовательская.
+    Параметр main_metric выбирает результат из нескольких выходов scorer,
+    а metric_kind явно задаёт способ расчёта.
 
-    Set bootstrap=True to report bootstrap alongside the default method or pass
-    the agreed methods explicitly. With several hypotheses, each uses the
-    compatible methods from that list, or its default if none apply. Pass
-    significance_level to include a conclusion at that level. The report names
-    the effect estimated by each method and explains how their results relate.
-    The default is_info=True yields a gray result. With
-    is_info=False, semaphore_threshold sets the p-value bounds (0.01 and 0.05
-    by default). The overall color follows the primary p-value. Supply the
-    precomputed result for the same hypothesis to render it again. For legacy
-    calls, a scalar p_value renders the old report when no sampler or a
-    single_mean sampler without v4 options is supplied.
+    Параметр value_threshold задаёт бизнес-порог, а metric_thresholds —
+    дополнительные пороги метрик классификации. Для сравнения версий
+    используются extra_samplers и comparison_margin. При парном сравнении
+    укажите same_questions=True и общий id_column, если его нельзя
+    определить из данных. Для сравнения средних двух версий по умолчанию
+    используется нижняя альтернатива, для остальных сценариев — верхняя.
+    Выбор метода сохраняет это направление. Параметр alternative задаёт
+    направление основной гипотезы. Для дополнительных бизнес-порогов
+    используется верхняя альтернатива. Второй порог основной метрики
+    проверяется по той же формуле.
+
+    Параметр bootstrap=True добавляет бутстрэп к методу по умолчанию.
+    Можно передать согласованный список methods. Для каждой гипотезы
+    используются подходящие методы из списка или метод по умолчанию.
+    При заданном significance_level отчёт содержит вывод по гипотезе.
+    В отчёте указано, какой эффект оценивает каждый метод и как
+    соотносятся результаты расчётов.
+
+    По умолчанию is_info=True даёт серый светофор. В обычном режиме
+    semaphore_threshold задаёт границы p-value (по умолчанию 0.01 и 0.05).
+    Итоговый цвет определяется по p-value основной проверки. Сохранённый
+    результат можно передать для повторного оформления той же проверки.
+    Скалярный p_value прежнего формата позволяет восстановить прежний
+    отчёт при вызове без семплера или для single_mean с параметрами
+    прежней реализации.
     """
     parameters = {
         'data_type': data_type, 'metric_agg': metric_agg, 'metric_kind': metric_kind, 'main_column': main_column,
@@ -356,28 +364,28 @@ def valtest_stat_significance_legacy(sampler: tp.Union[Sampler, tp.Dict],
                               **kwargs) -> tp.Dict[str, tp.Dict[str, tp.Any]]:
     '''
     Тест на статзначимость различия ключевой метрики качества
-    Parameters:
+    Параметры:
         sampler: Объект класса Sampler
         scorer: Объект класса Scorer. Используется при exec_env='default'
         metric_agg: Название агрегации метрики.
-        data_type: Тип данных, на которых производится расчет метрики. Hint: название атрибута в sampler'е
+        data_type: Тип данных, на которых производится расчет метрики. Указывается имя атрибута семплера.
         main_column: Название колонки, содержащей ключевую метрику качества; если None, то усредняются все колонки в y
         value_threshold: Пороговое значение ключевой метрики качества при использовании 1-выбор-ого крит-ия Стьюдента
         extra_samplers: Дополнительные объекты Sampler, используемые, если в тесте участвует более одной модели
         same_questions: True, если разные модели отвечали на одинаковые вопросы; False, если на разные
         semaphore_threshold: Границы светофора
-        bootstrap: Флаг для использования bootstrap
-        bootstrap_iterations: Число bootstrap итераций
+        bootstrap: Признак использования бутстрэпа
+        bootstrap_iterations: Число итераций бутстрэпа
         bootstrap_ci_type: Тип доверительного интервала ('percentile', 'basic', 'normal')
         alternative: Тип альтернативной гипотезы ('greater', 'less', 'two-sided')
         exec_env: Переменная исполняемого окружения ('default' или 'sberds') 
-        random_state: seed генератора случайных чисел
+        random_state: Начальное значение генератора случайных чисел
         is_info: True, если тест информативный
         p_value: Опциональное значение p-value.
             Если не None, то подсчет статистики не производится, и на основе переданного аргумента выставляется светофор.
         calc_metric_fn: Пользовательская функция расчета метрики.
             Используется при metric_agg != 'single_mean' и scorer is None.
-    Return:
+    Результат:
         Словарь в соответствии с концепцией llm_val
     '''
     extra_samplers_keys = [] if extra_samplers is None else list(extra_samplers.keys())
@@ -478,14 +486,14 @@ def test_many_samples(original_metric_y: pd.Series,
                       main_column: tp.Optional[str]=None) -> float:
     '''
     Функция для подсчета критериев для более чем одной модели
-    Parameters:
+    Параметры:
         original_metric_y: Массив с метрикой валидируемой модели в разрезе объектов
-        extra_samplers: Sampler'ы сравниваемых моделей
+        extra_samplers: Семплеры сравниваемых моделей
         same_questions: True, если разные модели отвечали на одинаковые вопросы, False, если на разные
-        data_type: Тип данных, на которых производится расчет метрики. Hint: название атрибута в sampler'е
+        data_type: Тип данных, на которых производится расчет метрики. Указывается имя атрибута семплера.
         exec_env: Переменная исполняемого окружения ('default' или 'sberds') 
         main_column: Название колонки, содержащей ключевую метрику качества; если None, то усредняются все колонки в y
-    Return:
+    Результат:
         p_value критериев для более чем одной модели
     '''
     if same_questions:
@@ -512,13 +520,13 @@ def test_many_samples_same_questions(original_metric_y: pd.Series,
                                      main_column: tp.Optional[str]=None) -> float:
     '''
     Функция для подсчета критериев для более чем одной модели для случая с ответами на одни вопросы
-    Parameters:
+    Параметры:
         original_metric_y: Массив с метрикой валидируемой модели в разрезе объектов
-        extra_samplers: Sampler'ы сравниваемых моделей
-        data_type: Тип данных, на которых производится расчет метрики. Hint: название атрибута в sampler'е
+        extra_samplers: Семплеры сравниваемых моделей
+        data_type: Тип данных, на которых производится расчет метрики. Указывается имя атрибута семплера.
         exec_env: Переменная исполняемого окружения ('default' или 'sberds') 
         main_column: Название колонки, содержащей ключевую метрику качества; если None, то усредняются все колонки в y
-    Return:
+    Результат:
         p_value критериев для более чем одной модели для случая с ответами на одни вопросы
     '''
     if len(extra_samplers) == 1:
@@ -543,13 +551,13 @@ def calculate_wilcoxon(original_metric_y: pd.Series,
                        main_column: tp.Optional[str]=None) -> float:
     '''
     Функция для подсчета критерия Уилкоксона
-    Parameters:
+    Параметры:
         original_metric_y: Массив с метрикой валидируемой модели в разрезе объектов
         extra_samplers: Sampler сравниваемой модели
-        data_type: Тип данных, на которых производится расчет метрики. Hint: название атрибута в sampler'е
+        data_type: Тип данных, на которых производится расчет метрики. Указывается имя атрибута семплера.
         exec_env: Переменная исполняемого окружения ('default' или 'sberds') 
         main_column: Название колонки, содержащей ключевую метрику качества; если None, то усредняются все колонки в y
-    Return:
+    Результат:
         p_value критерия Уилкоксона
     '''
     comparable_answers = get_real_metric(list(extra_samplers.values())[0],
@@ -568,13 +576,13 @@ def calculate_friedman(original_metric_y: pd.Series,
                        main_column: tp.Optional[str]=None) -> float:
     '''
     Функция для подсчета критерия Фридмана
-    Parameters:
+    Параметры:
         original_metric_y: Массив с метрикой валидируемой модели в разрезе объектов
-        extra_samplers: Sampler'ы сравниваемых моделей
-        data_type: Тип данных, на которых производится расчет метрики. Hint: название атрибута в sampler'е
+        extra_samplers: Семплеры сравниваемых моделей
+        data_type: Тип данных, на которых производится расчет метрики. Указывается имя атрибута семплера.
         exec_env: Переменная исполняемого окружения ('default' или 'sberds') 
         main_column: Название колонки, содержащей ключевую метрику качества; если None, то усредняются все колонки в y
-    Return:
+    Результат:
         p_value критерия Фридмана
     '''
     is_corrects = [original_metric_y]
@@ -593,12 +601,12 @@ def get_real_metric(sampler: tp.Union[Sampler, tp.Dict],
                     exec_env: str='default',
                     main_column: tp.Optional[str]=None) -> pd.Series:
     '''
-    Parameters:
+    Параметры:
         sampler: Sampler с данными, в которых хранится колонка с ключевой метрикой качества
-        data_type: Тип данных, на которых производится расчет метрики. Hint: название атрибута в sampler'е
+        data_type: Тип данных, на которых производится расчет метрики. Указывается имя атрибута семплера.
         exec_env: Переменная исполняемого окружения ('default' или 'sberds') 
         main_column: Название колонки, содержащей ключевую метрику качества; если None, то усредняются все колонки в y
-    Return: 
+    Результат:
         Массив с метрикой валидируемой модели в разрезе объектов
     '''
     y_data = get_data(sampler,
@@ -625,12 +633,12 @@ def calc_metric_values(y_df: pd.DataFrame,
                        data_type: str='test') -> float:
     '''
     Рассчитывает метрику через scorer для переданного DataFrame.
-    Parameters:
+    Параметры:
         y_df: DataFrame с данными для расчета метрики 
         scorer: Объект класса Scorer
         metric_agg: Название агрегации метрики (ключ из словаря scorer.metrics)
         data_type: Тип данных, на которых производится расчет метрики
-    Return: 
+    Результат:
         Скалярное значение рассчитанной метрики 
     '''
     class _MockSampler: pass
@@ -653,15 +661,15 @@ def bootstrap_p_value(sample: tp.Union[pd.DataFrame, pd.Series, np.ndarray],
                       metric_fn: tp.Callable = None,
                       strategy: str='empirical') -> float:
     '''
-    Parameters:
+    Параметры:
         sample: Массив наблюдений
         value_threshold: Проверяемый порог 
-        iterations: Количество bootstrap итераций
+        iterations: Число итераций бутстрэпа
         alternative: Тип альтернативной гипотезы ('greater', 'less', 'two-sided')
-        random_state: seed генератора случайных чисел
+        random_state: Начальное значение генератора случайных чисел
         metric_fn: Функция расчета метрики
         strategy: Стратегия бутстрапа ('rigorous' для теста с центровкой под H0).
-    Return: 
+    Результат:
         p-value одновыборочного критерия Стьюдента для бутстрапированной выборки
     '''
     rng = np.random.default_rng(random_state)
@@ -707,14 +715,14 @@ def bootstrap_confidence_interval(sample: tp.Union[pd.DataFrame, pd.Series, np.n
                                   random_state: tp.Optional[int]=None,
                                   metric_fn: tp.Callable = None) -> tp.Tuple[float, float]:
     '''
-    Parameters:
+    Параметры:
         sample: Массив наблюдений
-        iterations: Количество bootstrap итераций
+        iterations: Число итераций бутстрэпа
         ci: Уровень доверительного интервала
         ci_type: Тип доверительного интервала ('percentile', 'basic', 'normal')
-        random_state: seed генератора случайных чисел
+        random_state: Начальное значение генератора случайных чисел
         metric_fn: Функция расчета метрики
-    Return: 
+    Результат:
         Кортеж с границами доверительного интервала
     '''
     rng = np.random.default_rng(random_state)
@@ -756,16 +764,16 @@ def bootstrap_plot(sample: tp.Union[pd.DataFrame, pd.Series, np.ndarray],
                    ci_low_99: float=None,   
                    ci_high_99: float=None) -> plt.Figure:
     '''
-    Parameters:
+    Параметры:
         sample: Массив наблюдений
-        iterations: Количество bootstrap итераций
+        iterations: Число итераций бутстрэпа
         ci_low: Нижняя граница доверительного интервала
         ci_high: Верхняя граница доверительного интервала
-        random_state: Seed генератора случайных чисел для воспроизводимости
+        random_state: Начальное значение генератора случайных чисел для воспроизводимости
         metric_fn: Функция расчета метрики
         ci_low_99: Нижняя граница 99% доверительного интервала
         ci_high_99: Верхняя граница 99% доверительного интервала
-    Return: 
+    Результат:
         График с визуализацией доверительных интервалов
     '''   
     rng = np.random.default_rng(random_state)
@@ -818,12 +826,12 @@ def get_data(sampler_obj: tp.Union[Sampler, tp.Dict],
              key: str, 
              exec_env: str='default') -> tp.Any:
     '''
-    Parameters:
+    Параметры:
         sampler_obj: Объект сэмплера, содержащий данные для извлечения
-        data_type: Тип данных, на которых производится расчет метрики. Hint: название атрибута в sampler'е
+        data_type: Тип данных, на которых производится расчет метрики. Указывается имя атрибута семплера.
         key: Ключ или имя атрибута для извлечения конкретных данных (например, 'X', 'y')
         exec_env: Переменная исполняемого окружения ('default' или 'sberds') 
-    Return: 
+    Результат:
         Содержимое sampler_obj из data_type по ключу key
     '''
     res = None
