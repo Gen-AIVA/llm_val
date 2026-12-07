@@ -6,7 +6,9 @@ import matplotlib.pyplot as plt
 from scipy.stats import friedmanchisquare, wilcoxon, ttest_1samp, ttest_ind
 from dataclasses import replace
 from functools import partial
+from pickle import PicklingError
 from types import SimpleNamespace
+from joblib import hash as joblib_hash
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
 
 from llm_val.sampler.Sampler import Sampler
@@ -82,7 +84,7 @@ def valtest_stat_significance(sampler: tp.Optional[tp.Union[Sampler, tp.Dict]],
                               alternative: tp.Optional[str] = None,
                               exec_env: str = 'default',
                               random_state: tp.Optional[int] = None,
-                              is_info: bool = True,
+                              is_info: tp.Optional[bool] = None,
                               p_value: tp.Optional[float] = None,
                               calc_metric_fn: tp.Optional[tp.Callable] = None,
                               *,
@@ -94,6 +96,7 @@ def valtest_stat_significance(sampler: tp.Optional[tp.Union[Sampler, tp.Dict]],
                               methods: tp.Optional[tp.Sequence[str]] = None,
                               significance_level: tp.Optional[float] = None,
                               main_metric: tp.Optional[str] = None,
+                              bootstrap_justification: tp.Optional[str] = None,
                               ner_exact_match: tp.Optional[bool] = None,
                               ner_ignore_repetitions: bool = False,
                               methodology_version: tp.Optional[str] = None,
@@ -101,6 +104,7 @@ def valtest_stat_significance(sampler: tp.Optional[tp.Union[Sampler, tp.Dict]],
                               cached_significance_level: tp.Optional[float] = None,
                               comparisons: tp.Optional[tp.List[tp.Dict[str, tp.Any]]] = None,
                               cached_parameters: tp.Optional[tp.Dict[str, tp.Any]] = None,
+                              cached_bootstrap_decision: tp.Optional[tp.Dict[str, tp.Any]] = None,
                               **kwargs) -> tp.Dict[str, tp.Dict[str, tp.Any]]:
     """Проверяет статистическую значимость по тесту 5.3.4 методики GenAI.
 
@@ -131,20 +135,18 @@ def valtest_stat_significance(sampler: tp.Optional[tp.Union[Sampler, tp.Dict]],
     используется верхняя альтернатива. Второй порог основной метрики
     проверяется по той же формуле.
 
-    Параметр bootstrap=True добавляет бутстрэп к методу по умолчанию.
-    Можно передать согласованный список methods. Для каждой гипотезы
-    используются подходящие методы из списка или метод по умолчанию.
+    Для каждой гипотезы проводятся расчёты основным методом и бутстрэпом.
+    Аргумент bootstrap сохранён для совместимости вызовов. Параметр methods
+    допускает дополнительные применимые критерии. При парном сравнении
+    средних дополнительно приводится критерий Уилкоксона.
     При заданном significance_level отчёт содержит вывод по гипотезе.
-    В отчёте указано, какой эффект оценивает каждый метод и как
-    соотносятся результаты расчётов.
 
-    По умолчанию is_info=True даёт серый светофор. В обычном режиме
+    Итоговый светофор определяется по основному методу основной проверки.
     semaphore_threshold задаёт границы p-value (по умолчанию 0.01 и 0.05).
-    Итоговый цвет определяется по p-value основной проверки. Сохранённый
-    результат можно передать для повторного оформления той же проверки.
-    Скалярный p_value прежнего формата позволяет восстановить прежний
-    отчёт при вызове без семплера или для single_mean с параметрами
-    прежней реализации.
+    При расхождении цветов bootstrap_justification передаёт обоснование
+    выбора бутстрэпа валидатором. Явный is_info=True даёт серый светофор.
+    Сохранённые результаты можно передать для оформления той же проверки.
+    Скалярный p_value прежнего формата восстанавливает отчёт без семплера.
     """
     parameters = {
         'data_type': data_type, 'metric_agg': metric_agg, 'metric_kind': metric_kind, 'main_column': main_column,
@@ -152,54 +154,56 @@ def valtest_stat_significance(sampler: tp.Optional[tp.Union[Sampler, tp.Dict]],
         'same_questions': same_questions, 'comparison_margin': comparison_margin, 'id_column': id_column,
         'positive_label': positive_label, 'metric_thresholds': dict(metric_thresholds or {}),
         'methods': [methods] if isinstance(methods, str) else list(methods or ()), 'alternative': alternative,
-        'bootstrap': bootstrap, 'bootstrap_iterations': bootstrap_iterations, 'bootstrap_ci_type': bootstrap_ci_type,
+        'bootstrap_iterations': bootstrap_iterations, 'bootstrap_ci_type': bootstrap_ci_type,
         'random_state': random_state, 'ner_exact_match': ner_exact_match,
         'ner_ignore_repetitions': ner_ignore_repetitions, 'custom_metric': calc_metric_fn is not None,
     }
+    if sampler is not None:
+        metric_name = _metric_alias(metric_agg)
+        ner = _significance_ner_matching(sampler, extra_samplers, metric_name, ner_exact_match, ner_ignore_repetitions)
+        frames = _significance_frames(sampler, data_type, exec_env)
+        baselines = {
+            name: _significance_frames(sample, data_type, exec_env)
+            for name, sample in (extra_samplers or {}).items()
+        }
+        try:
+            parameters['input_signature'] = joblib_hash((frames, baselines, ner, scorer, calc_metric_fn))
+        except (PicklingError, TypeError):
+            # Эти входы можно рассчитать снова или показать сохранённый результат без семплера.
+            pass
     if methodology_version == VERSION and comparisons:
         if sampler is None and significance_level not in (None, cached_significance_level):
             raise ValueError('Для изменения уровня значимости передайте sampler.')
-        if sampler is None or (cache_version == CACHE_VERSION and cached_parameters == parameters
+        if sampler is None or (cache_version == CACHE_VERSION and 'input_signature' in parameters
+                               and cached_parameters == parameters
                                and significance_level == cached_significance_level):
+            archived = cache_version != CACHE_VERSION
+            info_mode = archived if is_info is None else is_info
+            decision = cached_bootstrap_decision or {}
+            if (bootstrap_justification is None and not info_mode and not archived
+                    and tuple(decision.get('threshold', ())) == tuple(semaphore_threshold)):
+                bootstrap_justification = decision.get('justification')
             result = report_significance(
-                comparisons, is_info=is_info, semaphore_threshold=semaphore_threshold,
+                comparisons, is_info=info_mode, semaphore_threshold=semaphore_threshold,
                 significance_level=cached_significance_level, cache_version=cache_version,
+                bootstrap_justification=bootstrap_justification,
             )
             result['precomputed']['cached_parameters'] = cached_parameters
+            if decision and not archived:
+                result['precomputed'].setdefault('cached_bootstrap_decision', decision)
             return result
-    v4_options = (
-        metric_kind is not None, metric_thresholds, comparison_margin, id_column is not None, positive_label != 1,
-        methods, significance_level is not None, main_metric is not None, ner_exact_match is not None,
-        ner_ignore_repetitions,
-    )
-    legacy_report = sampler is None or _metric_alias(metric_agg) == 'mean'
-    if legacy_report and methodology_version is None and p_value is not None and not any(v4_options):
-        if sampler is not None and bootstrap:
-            return valtest_stat_significance_legacy(
-                sampler=sampler, scorer=scorer, metric_agg=metric_agg, data_type=data_type, main_column=main_column,
-                value_threshold=value_threshold, extra_samplers=extra_samplers, same_questions=same_questions,
-                semaphore_threshold=semaphore_threshold, bootstrap=True, bootstrap_iterations=bootstrap_iterations,
-                bootstrap_ci_type=bootstrap_ci_type, alternative=alternative or 'greater',
-                exec_env='sberds' if isinstance(sampler, dict) else exec_env, random_state=random_state,
-                is_info=is_info, p_value=p_value, calc_metric_fn=calc_metric_fn,
-            )
+    if sampler is None:
+        if methodology_version is not None or p_value is None or bootstrap_justification is not None:
+            raise ValueError('Для расчёта статистической значимости передайте sampler или сохранённые результаты.')
         intervals = {key: kwargs[key] for key in ('ci_low', 'ci_high', 'ci_low_99', 'ci_high_99') if key in kwargs}
         return {
             'report': report_valtest_stat_significance(
                 p_value=p_value, extra_samplers_keys=list(extra_samplers or {}), data_type=data_type,
-                semaphore_threshold=semaphore_threshold, is_info=is_info,
+                semaphore_threshold=semaphore_threshold, is_info=True if is_info is None else is_info,
             ),
             'precomputed': {'p_value': p_value, **intervals},
         }
-    if sampler is None:
-        raise ValueError('Для расчёта статистической значимости передайте sampler или сохранённые результаты.')
-    baselines = {
-        name: _significance_frames(sample, data_type, exec_env)
-        for name, sample in (extra_samplers or {}).items()
-    }
-    frames = _significance_frames(sampler, data_type, exec_env)
     accuracy_column = None if 'metric_value' in frames[0] else main_column
-    metric_name = _metric_alias(metric_agg)
     scorer_metrics = getattr(scorer, 'metrics', {}) or {}
     score_key = metric_agg
     if calc_metric_fn is None and (metric_kind is None or normalize_metric_kind(metric_kind) == 'custom'):
@@ -211,7 +215,6 @@ def valtest_stat_significance(sampler: tp.Optional[tp.Union[Sampler, tp.Dict]],
         scorer, scorer_metrics.get(score_key), kind, metric_name, main_metric, score_key,
     ):
         main_column = main_metric[len(score_key) + 1:]
-    ner = _significance_ner_matching(sampler, extra_samplers, metric_name, ner_exact_match, ner_ignore_repetitions)
     reference = comparison_margin if baselines else value_threshold
     metric = calc_metric_fn
     if metric is None and scorer is not None and kind == 'custom':
@@ -223,9 +226,10 @@ def valtest_stat_significance(sampler: tp.Optional[tp.Union[Sampler, tp.Dict]],
     result = run_significance(
         frames, baselines, hypotheses,
         paired=same_questions, id_column=id_column, positive_label=positive_label, ner=ner,
-        alternative=alternative, methods=methods, include_bootstrap=bootstrap, iterations=bootstrap_iterations,
+        alternative=alternative, methods=methods, iterations=bootstrap_iterations,
         ci_type=bootstrap_ci_type, random_state=random_state, significance_level=significance_level,
-        is_info=is_info, semaphore_threshold=semaphore_threshold,
+        is_info=bool(is_info), semaphore_threshold=semaphore_threshold,
+        bootstrap_justification=bootstrap_justification,
     )
     result['precomputed']['cached_parameters'] = parameters
     return result

@@ -44,11 +44,16 @@ def _sampler(frame, x=None):
     return SimpleNamespace(test={'y': frame, 'X': x})
 
 
-def _comparison(a, **kwargs):
+def _comparison(a, *, method=None, **kwargs):
     kwargs.setdefault('bootstrap_iterations', 40)
     result = valtest_stat_significance(_sampler(a), **kwargs)
-    assert result['report']['semaphore'] == 'gray'
-    return result['precomputed']['comparisons'][0]
+    rows = result['precomputed']['comparisons']
+    return rows[0] if method is None else next(row for row in rows if row['method_id'] == method)
+
+
+def _proportion_test(successes, trials, threshold):
+    sample = np.repeat([1, 0], [successes, trials - successes])
+    return stats.ttest_1samp(sample, threshold, alternative='greater')
 
 
 @pytest.mark.parametrize(
@@ -59,20 +64,23 @@ def _comparison(a, **kwargs):
         ('recall', 80, 69),
     ],
 )
-def test_exact_threshold(metric, denominator, numerator):
+def test_proportion_t_threshold(metric, denominator, numerator):
     """Проверяет число успехов и знаменатель для каждой метрики."""
     a, _ = _binary_data()
     if metric == 'precision':
         denominator = int(a.model_answer.sum())
     result = _comparison(a, metric_agg=metric, value_threshold=0.7, p_value=0.99)
-    expected = stats.binomtest(numerator, denominator, 0.7, alternative='greater')
-    assert result['method_id'] == 'binomial'
+    expected = _proportion_test(numerator, denominator, 0.7)
+    assert result['method_id'] == 'proportion_t'
     assert result['estimate'] == pytest.approx(numerator / denominator)
     assert result['p_value'] == pytest.approx(expected.pvalue)
+    sample_error = np.sqrt(result['estimate'] * (1 - result['estimate']) / (denominator - 1))
+    expected_ci = stats.t.interval(0.95, expected.df, loc=result['estimate'], scale=sample_error)
+    assert result['interval_95'] == pytest.approx(expected_ci)
 
 
 @pytest.mark.parametrize('metric', ['accuracy', 'recall'])
-def test_exact_paired_alignment(metric):
+def test_paired_t_alignment(metric):
     """Проверяет расчёт расхождений после сопоставления объектов по ID."""
     a, b = _binary_data()
     result = _comparison(
@@ -83,10 +91,9 @@ def test_exact_paired_alignment(metric):
     if metric == 'recall':
         correct_a = correct_a[a.true_answer == 1]
         correct_b = correct_b[b.true_answer == 1]
-    n10 = int((correct_a & ~correct_b).sum())
-    n01 = int((~correct_a & correct_b).sum())
-    assert result['method_id'] == 'mcnemar'
-    assert result['p_value'] == pytest.approx(stats.binomtest(n10, n10 + n01, alternative='greater').pvalue)
+    differences = correct_a.astype(int) - correct_b.astype(int)
+    assert result['method_id'] == 'paired_t'
+    assert result['p_value'] == pytest.approx(stats.ttest_1samp(differences, 0, alternative='greater').pvalue)
 
 
 @pytest.mark.parametrize('metric', ['accuracy', 'precision', 'recall'])
@@ -179,7 +186,7 @@ def test_missing_counter_and_pair_ids():
     a['model_answer'] = 0
     row = _comparison(a, metric_agg='precision')
     assert row['p_value'] is None
-    assert 'Нулевой знаменатель' in row['comment']
+    assert 'ненулевым знаменателем' in row['comment']
     with pytest.raises(ValueError, match='Наборы идентификаторов'):
         _comparison(a, metric_agg='accuracy', same_questions=True, extra_samplers={'B': _sampler(b.iloc[1:])})
     with pytest.raises(ValueError, match='уникальным'):
@@ -188,46 +195,43 @@ def test_missing_counter_and_pair_ids():
         )
 
 
-def test_clustered_counts_fall_back_to_bootstrap():
+def test_clustered_counts_keep_bootstrap_when_t_is_unavailable():
     """Проверяет бутстрэп по документам с несколькими сущностями."""
     counts = pd.DataFrame({'TP': np.tile([2, 3], 65), 'FP': np.tile([0, 2], 65), 'FN': 1})
-    row = _comparison(counts, metric_agg='recall', value_threshold=0.7, bootstrap=True)
-    assert row['method_id'] == 'bootstrap'
-    assert row['estimate'] == pytest.approx(2.5 / 3.5)
-    assert 'бутстрэп по объектам' in row['comment']
+    result = valtest_stat_significance(_sampler(counts), metric_agg='recall', value_threshold=0.7)
+    primary, bootstrap = result['precomputed']['comparisons']
+    assert primary['method_id'] == 'proportion_t'
+    assert primary['p_value'] is None
+    assert 'одного испытания' in primary['comment']
+    assert bootstrap['estimate'] == pytest.approx(2.5 / 3.5)
+    assert result['report']['semaphore'] == 'gray'
 
 
 @pytest.mark.parametrize('true_positives', [1, 2])
 def test_bootstrap_cannot_estimate_precision_from_one_informative_object(true_positives):
-    """Проверяет точный критерий и причину недоступности бутстрэпа."""
+    """Проверяет причину недоступности t-критерия и бутстрэпа при одном объекте."""
     counts = pd.DataFrame({'TP': [true_positives] + [0] * 100, 'FP': 0, 'FN': 0})
     result = valtest_stat_significance(
         _sampler(counts),
         metric_agg='precision',
         value_threshold=0.9,
-        bootstrap=true_positives == 1,
+        bootstrap=False,
     )
     assert result['report']['semaphore'] == 'gray'
-    rows = result['precomputed']['comparisons']
-    boot = rows[-1]
+    primary, boot = result['precomputed']['comparisons']
+    assert primary['method_id'] == 'proportion_t'
+    assert primary['p_value'] is None
     assert boot['method_id'] == 'bootstrap'
     assert boot['metric_a'] == 1.0
     assert boot['p_value'] is None
     assert boot['interval_95'] is None
     assert 'двух объектов' in boot['comment']
-    if true_positives == 1:
-        exact = rows[0]
-        assert exact['method_id'] == 'binomial'
-        assert exact['p_value'] == pytest.approx(0.9)
-        assert exact['interval_95'] == pytest.approx((0.025, 1.0))
-    else:
-        assert len(rows) == 1
 
 
 def test_bootstrap_does_not_use_only_defined_resamples():
     """Проверяет недоступность бутстрэп-оценки при неопределённых перевыборках."""
     counts = pd.DataFrame({'TP': [1, 0] + [0] * 99, 'FP': [0, 1] + [0] * 99, 'FN': 0})
-    row = _comparison(counts, metric_agg='precision', methods=['bootstrap'], random_state=7)
+    row = _comparison(counts, method='bootstrap', metric_agg='precision', methods=['bootstrap'], random_state=7)
     assert row['p_value'] is None
     assert row['interval_95'] is None
     assert 'неопределённую метрику' in row['comment']
@@ -241,21 +245,24 @@ def test_exact_comparison_keeps_p_value_when_bootstrap_interval_is_unavailable()
     assert row['method_id'] == 'fisher'
     assert row['p_value'] == pytest.approx(0.5)
     assert row['interval_95'] is None
-    assert 'двух объектов' in row['comment']
+    assert 'строке бутстрэпа' in row['comment']
 
 
 def test_mean_methods_and_retained_plots():
     """Проверяет вывод нескольких методов, доверительных интервалов и графика в одном отчёте."""
     a = pd.DataFrame({'score': np.linspace(0.3, 0.9, 125)})
     result = valtest_stat_significance(
-        _sampler(a), main_column='score', bootstrap=True, bootstrap_iterations=40, value_threshold=0.55
+        _sampler(a), main_column='score', bootstrap_iterations=40, value_threshold=0.55
     )
     student, bootstrap = result['precomputed']['comparisons']
     assert student['method_id'] == 'student'
     assert student['p_value'] == pytest.approx(stats.ttest_1samp(a.score, 0.55, alternative='greater').pvalue)
     assert bootstrap['method_id'] == 'bootstrap'
+    assert result['report']['semaphore'] == _p_value_color(student['p_value'], (0.01, 0.05))
     assert len(result['report']['result_dataframes'][0]) == 2
-    assert isinstance(result['report']['result_plots'][0], matplotlib.figure.Figure)
+    (figure,) = result['report']['result_plots']
+    assert isinstance(figure, matplotlib.figure.Figure)
+    assert len(figure.axes) == 2
 
 
 def test_constant_mean_at_threshold_has_no_significant_improvement():
@@ -279,7 +286,7 @@ def test_bootstrap_precision_difference_at_threshold_counts_as_tie():
     a = pd.DataFrame({'tp': [8] * 125, 'fp': [2] * 125, 'fn': [0] * 125})
     b = a.assign(tp=7, fp=3)
     row = _comparison(
-        a, metric_agg='precision', extra_samplers={'B': _sampler(b)}, comparison_margin=0.1,
+        a, method='bootstrap', metric_agg='precision', extra_samplers={'B': _sampler(b)}, comparison_margin=0.1,
         bootstrap_iterations=20, significance_level=0.05,
     )
     assert row['method_id'] == 'bootstrap'
@@ -289,7 +296,7 @@ def test_bootstrap_precision_difference_at_threshold_counts_as_tie():
 
 
 def test_mean_comparison_methods():
-    """Проверяет применение порога разности в критериях Уилкоксона и Уэлча."""
+    """Проверяет применение порога разности в парном t-критерии и критерии Уэлча."""
     ids = np.arange(125)
     a = pd.DataFrame({'session_id': ids, 'score': np.linspace(0.3, 0.9, len(ids))})
     b = pd.DataFrame({'session_id': ids, 'score': np.linspace(0.2, 0.87, len(ids))})
@@ -299,11 +306,11 @@ def test_mean_comparison_methods():
             a, main_column='score', same_questions=paired, comparison_margin=margin, extra_samplers={'B': _sampler(b)}
         )
         expected = (
-            stats.wilcoxon(a.score - b.score - margin, alternative='less')
+            stats.ttest_rel(a.score - margin, b.score, alternative='less')
             if paired
             else stats.ttest_ind(a.score - margin, b.score, equal_var=False, alternative='less')
         )
-        assert result['method_id'] == ('wilcoxon' if paired else 'welch')
+        assert result['method_id'] == ('paired_t' if paired else 'welch')
         assert result['p_value'] == pytest.approx(expected.pvalue)
         assert result['alternative'] == 'A − B < 0.025'
 
@@ -317,9 +324,8 @@ def test_bootstrap_alternative_does_not_depend_on_other_methods(paired, default_
         'main_column': 'score', 'same_questions': paired, 'extra_samplers': {'B': _sampler(b)},
         'bootstrap_iterations': 20, 'random_state': 42,
     }
-    only = _comparison(a, methods=['bootstrap'], **params)
-    result = valtest_stat_significance(_sampler(a), methods=[default_method, 'bootstrap'], **params)
-    _, together = result['precomputed']['comparisons']
+    only = _comparison(a, method='bootstrap', methods=['bootstrap'], **params)
+    together = _comparison(a, method='bootstrap', methods=[default_method, 'bootstrap'], **params)
     assert only['alternative'] == together['alternative'] == 'A − B < 0'
     assert only['p_value'] == together['p_value'] == 1.0
 
@@ -329,7 +335,7 @@ def test_wilcoxon_treats_pairs_at_margin_as_ties():
     a = pd.DataFrame({'session_id': np.arange(125), 'score': 0.8})
     b = a.assign(score=0.7)
     row = _comparison(
-        a, main_column='score', extra_samplers={'B': _sampler(b)}, same_questions=True,
+        a, method='wilcoxon', main_column='score', extra_samplers={'B': _sampler(b)}, same_questions=True,
         comparison_margin=0.1, alternative='greater', bootstrap_iterations=20,
     )
     assert row['method_id'] == 'wilcoxon'
@@ -344,7 +350,10 @@ def test_paired_effect_uses_signed_difference_for_unsigned_scores():
         _sampler(a), main_column='score', extra_samplers={'B': _sampler(b)}, same_questions=True,
         methods=['wilcoxon', 'bootstrap'], bootstrap_iterations=20,
     )
-    for row in result['precomputed']['comparisons']:
+    primary, bootstrap, wilcoxon = result['precomputed']['comparisons']
+    assert primary['metric_a'] - primary['metric_b'] == -1.0
+    assert primary['p_value'] is None
+    for row in (bootstrap, wilcoxon):
         assert row['estimate'] == -1.0
         assert row['interval_95'] == (-1.0, -1.0)
         assert row['p_value'] < 0.05
@@ -388,16 +397,54 @@ def test_named_index_and_explicit_identifier_are_treated_as_ids():
 
 
 @pytest.mark.parametrize('bootstrap', [False, True])
-def test_saved_mean_p_value_preserves_the_legacy_report(bootstrap):
-    """Проверяет вывод сохранённого p-value прежнего формата при наличии семплера."""
+def test_saved_mean_p_value_is_recomputed_with_sampler(bootstrap):
+    """Проверяет пересчёт скалярного p-value прежнего формата по двум методам."""
     a = pd.DataFrame({'score': np.linspace(0, 1, 125)})
     result = valtest_stat_significance(
         _sampler(a), main_column='score', value_threshold=0.65, p_value=0.001, bootstrap=bootstrap,
         bootstrap_iterations=20, random_state=42,
     )
-    assert result['precomputed']['p_value'] == 0.001
+    assert result['precomputed']['p_value'] > 0.95
+    assert result['report']['semaphore'] == 'red'
+    assert len(result['report']['result_plots'][0].axes) == 2
+    archived = valtest_stat_significance(None, p_value=0.001)
+    assert archived['report']['semaphore'] == 'gray'
+    assert archived['precomputed']['p_value'] == 0.001
+
+
+def test_archived_v2_calculation_keeps_historical_display_default():
+    """Проверяет восстановление прежнего отчёта, содержащего только бутстрэп."""
+    data = pd.DataFrame({'score': np.linspace(0.7, 0.9, 125)})
+    original = valtest_stat_significance(_sampler(data), main_column='score', bootstrap_iterations=30)
+    saved = original['precomputed']
+    archived = {
+        **saved,
+        'cache_version': 2,
+        'comparisons': [
+            {name: value for name, value in saved['comparisons'][1].items() if name != 'is_main_comparison'}
+        ],
+    }
+    restored = valtest_stat_significance(None, **archived)
+    assert restored['report']['semaphore'] == 'gray'
+    assert 'Версия расчёта' in restored['report']['result_dataframes'][0]
+    restored = valtest_stat_significance(None, **archived, is_info=False)
+    assert restored['report']['semaphore'] == 'green'
+    assert restored['report']['result_dataframes'][0].at[0, 'Основание итогового светофора'].startswith('Сохранённый')
+
+
+def test_paired_t_constant_decimal_difference_is_undefined():
+    """Проверяет нулевую дисперсию парных разностей с дробным общим сдвигом."""
+    a = pd.DataFrame({'session_id': range(120), 'score': 0.1})
+    b = a.assign(score=0.0)
+    result = valtest_stat_significance(
+        _sampler(a), main_column='score', extra_samplers={'B': _sampler(b)}, same_questions=True,
+        comparison_margin=0.2, bootstrap_iterations=30,
+    )
+    primary, bootstrap, _ = result['precomputed']['comparisons']
+    assert primary['p_value'] is None
+    assert 'нулевой' in primary['comment']
+    assert bootstrap['interval_95'] == pytest.approx((0.1, 0.1))
     assert result['report']['semaphore'] == 'gray'
-    assert bool(result['report']['result_plots']) is bootstrap
 
 
 def test_saved_v4_comparisons_are_reused_with_sampler():
@@ -405,9 +452,9 @@ def test_saved_v4_comparisons_are_reused_with_sampler():
     a = pd.DataFrame({'score': np.linspace(0.3, 0.9, 125)})
     original = valtest_stat_significance(_sampler(a), main_column='score', significance_level=0.05)
     saved = original['precomputed']
-    restored = valtest_stat_significance(SimpleNamespace(), main_column='score', significance_level=0.05, **saved)
+    restored = valtest_stat_significance(_sampler(a.copy()), main_column='score', significance_level=0.05, **saved)
     assert restored['precomputed'] == saved
-    assert restored['report']['semaphore'] == 'gray'
+    assert restored['report']['semaphore'] == original['report']['semaphore']
     assert len(restored['report']['result_plots']) == len(original['report']['result_plots'])
     pd.testing.assert_frame_equal(
         restored['report']['result_dataframes'][0], original['report']['result_dataframes'][0],
@@ -424,6 +471,7 @@ def test_custom_metric_paired_bootstrap():
     b = a.assign(score=a.score - 0.1).sample(frac=1, random_state=3)
     row = _comparison(
         a,
+        method='bootstrap',
         metric_agg='custom_mean',
         calc_metric_fn=lambda data: data.score.mean(),
         same_questions=True,
@@ -447,12 +495,12 @@ def test_stage_call_contract_and_additional_thresholds():
         value_threshold=0.75,
         metric_thresholds={'precision': 0.7, 'recall': 0.7, 'f1': 0.7},
     )
-    assert result['report']['semaphore'] == 'gray'
-    assert [item['metric'] for item in result['precomputed']['comparisons']] == [
-        'accuracy_score',
-        'precision',
-        'recall',
-        'f1',
+    assert result['report']['semaphore'] == 'green'
+    assert [(row['metric'], row['method_id']) for row in result['precomputed']['comparisons']] == [
+        ('accuracy_score', 'proportion_t'), ('accuracy_score', 'bootstrap'),
+        ('precision', 'proportion_t'), ('precision', 'bootstrap'),
+        ('recall', 'proportion_t'), ('recall', 'bootstrap'),
+        ('f1', 'delta'), ('f1', 'bootstrap'),
     ]
 
 
@@ -468,10 +516,10 @@ def test_additional_threshold_uses_its_own_alternative():
         alternative='less',
         metric_thresholds={'recall': 0.82},
     )
-    primary, recall = result['precomputed']['comparisons']
+    primary, _, recall, _ = result['precomputed']['comparisons']
     assert primary['alternative'] == 'A < 4.5'
     assert recall['alternative'] == 'A > 0.82'
-    assert recall['p_value'] == pytest.approx(stats.binomtest(48, 72, 0.82, alternative='greater').pvalue)
+    assert recall['p_value'] == pytest.approx(_proportion_test(48, 72, 0.82).pvalue)
 
 
 def test_additional_threshold_does_not_replace_primary_threshold():
@@ -480,7 +528,7 @@ def test_additional_threshold_does_not_replace_primary_threshold():
     result = valtest_stat_significance(
         _sampler(a), metric_agg='f1', value_threshold=0.7, metric_thresholds={'F1': 0.55}
     )
-    primary, additional = result['precomputed']['comparisons']
+    primary, _, additional, _ = result['precomputed']['comparisons']
     assert (primary['reference'], additional['reference']) == (0.7, 0.55)
     assert result['precomputed']['p_value'] == primary['p_value']
 
@@ -499,7 +547,7 @@ def test_additional_threshold_reuses_same_scorer_formula():
         bootstrap_iterations=40,
         random_state=7,
     )
-    primary, additional = result['precomputed']['comparisons']
+    _, primary, _, additional = result['precomputed']['comparisons']
     assert (primary['reference'], additional['reference']) == (0.6, 0.65)
     assert primary['estimate'] == pytest.approx(0.7)
     assert additional['estimate'] == pytest.approx(0.7)
@@ -516,10 +564,10 @@ def test_additional_accuracy_uses_binary_scores_with_mean_scorer():
         metric_thresholds={'accuracy': 0.6},
         bootstrap_iterations=40,
     )
-    mean, accuracy = result['precomputed']['comparisons']
+    mean, _, accuracy, _ = result['precomputed']['comparisons']
     assert mean['estimate'] == 2
     assert accuracy['estimate'] == pytest.approx(2 / 3)
-    assert accuracy['p_value'] == pytest.approx(stats.binomtest(80, 120, 0.6, alternative='greater').pvalue)
+    assert accuracy['p_value'] == pytest.approx(_proportion_test(80, 120, 0.6).pvalue)
 
 
 def test_second_threshold_matches_explicit_primary_metric_kind():
@@ -531,9 +579,9 @@ def test_second_threshold_matches_explicit_primary_metric_kind():
         main_column='correctness',
         metric_thresholds={'accuracy': 0.85},
     )
-    primary, additional = result['precomputed']['comparisons']
+    primary, _, additional, _ = result['precomputed']['comparisons']
     assert primary['estimate'] == additional['estimate'] == pytest.approx(0.9)
-    assert additional['p_value'] == pytest.approx(stats.binomtest(108, 120, 0.85, alternative='greater').pvalue)
+    assert additional['p_value'] == pytest.approx(_proportion_test(108, 120, 0.85).pvalue)
 
 
 def test_explicit_primary_kind_does_not_override_distinct_additional_metric():
@@ -545,8 +593,8 @@ def test_explicit_primary_kind_does_not_override_distinct_additional_metric():
         metric_kind='accuracy',
         metric_thresholds={'f1': 0.7},
     )
-    primary, additional = result['precomputed']['comparisons']
-    assert primary['method_id'] == 'binomial'
+    primary, _, additional, _ = result['precomputed']['comparisons']
+    assert primary['method_id'] == 'proportion_t'
     assert additional['method_id'] == 'delta'
     assert additional['estimate'] == pytest.approx(f1_score(a.true_answer, a.model_answer))
 
@@ -562,7 +610,7 @@ def test_second_threshold_accepts_primary_custom_metric_key():
         metric_thresholds={'custom_score': 0.55},
         bootstrap_iterations=40,
     )
-    primary, additional = result['precomputed']['comparisons']
+    _, primary, _, additional = result['precomputed']['comparisons']
     assert (primary['reference'], additional['reference']) == (0.5, 0.55)
     assert primary['estimate'] == additional['estimate'] == pytest.approx(0.6)
 
@@ -574,7 +622,10 @@ def test_methods_are_selected_per_hypothesis(methods):
     result = valtest_stat_significance(
         _sampler(a), metric_agg='precision', metric_thresholds={'f1': 0.55}, methods=methods
     )
-    assert [row['method_id'] for row in result['precomputed']['comparisons']] == ['binomial', 'delta']
+    optional = ['binomial'] if 'binomial' in methods else []
+    assert [row['method_id'] for row in result['precomputed']['comparisons']] == [
+        'proportion_t', 'bootstrap', *optional, 'delta', 'bootstrap',
+    ]
 
 
 def test_report_justifies_consistent_conclusions_for_one_effect():
@@ -607,15 +658,15 @@ def test_report_separates_wilcoxon_and_bootstrap_effects():
         bootstrap_iterations=80,
         significance_level=0.05,
     )
-    median, mean = result['precomputed']['comparisons']
+    paired, mean, median = result['precomputed']['comparisons']
     assert median['estimate'] == pytest.approx(0.02)
     assert mean['estimate'] == pytest.approx(-0.0325)
     assert median['effect'] == 'Медиана парных разностей'
     assert mean['effect'] == 'Средняя парная разность'
-    assert 'разные величины' in median['justification']
     assert result['report']['result_dataframes'][0]['Оцениваемая величина'].tolist() == [
-        median['effect'],
+        paired['effect'],
         mean['effect'],
+        median['effect'],
     ]
 
 
@@ -635,7 +686,7 @@ def test_uses_configured_scorer_for_metric_alias(key, score, estimate, method):
     result = valtest_stat_significance(
         sampler, scorer, key, main_column='metric_value', value_threshold=0.6, bootstrap_iterations=40, random_state=7
     )
-    (row,) = result['precomputed']['comparisons']
+    row = next(item for item in result['precomputed']['comparisons'] if item['method_id'] == method)
     assert row['estimate'] == pytest.approx(estimate)
     assert row['method_id'] == method
 
@@ -692,6 +743,21 @@ def test_ner_native_f1_paired():
     assert row['n_a'] == 130
 
 
+def test_ner_cache_recalculates_when_entity_types_change():
+    """Проверяет пересчёт по тем же документам при смене типов сущностей."""
+    data = _ner_data()
+    sampler = _sampler(data)
+    sampler.entity_types = ['NAME']
+    options = {'metric_agg': 'f1', 'bootstrap_iterations': 20}
+    original = valtest_stat_significance(sampler, **options)
+    sampler.entity_types = ['PLACE']
+    new = valtest_stat_significance(sampler, **options, **original['precomputed'])
+    results = new['precomputed']['comparisons']
+    expected = ner_metrics_exact_match_micro_f1(data, ['PLACE'])['micro_f1']
+    assert results[0]['metric_a'] == pytest.approx(expected)
+    assert results != original['precomputed']['comparisons']
+
+
 @pytest.mark.parametrize('key', ['ner_exact_match_micro_f1', 'ner_partial_match_micro_f1'])
 def test_ner_registered_micro_f1_uses_delta_method(key):
     """Проверяет ключ штатной метрики и согласованный способ сопоставления сущностей."""
@@ -699,7 +765,7 @@ def test_ner_registered_micro_f1_uses_delta_method(key):
     sampler = NerSampler(data, ['NAME', 'PLACE'])
     scorer = NerScorer({key: NER_METRICS[key]})
     result = valtest_stat_significance(sampler, scorer, key)
-    (row,) = result['precomputed']['comparisons']
+    row = result['precomputed']['comparisons'][0]
     assert row['method_id'] == 'delta'
     assert row['metric_a'] == pytest.approx(scorer.calc(sampler)['micro_f1'])
 
@@ -712,7 +778,9 @@ def test_ner_custom_macro_f1_scoring():
     result = valtest_stat_significance(
         NerSampler(data, entity_types), scorer, 'ner', main_metric='macro_f1', bootstrap_iterations=15
     )
-    row = result['precomputed']['comparisons'][0]
+    primary, row = result['precomputed']['comparisons']
+    assert primary['method_id'] == 't_unavailable'
+    assert primary['p_value'] is None
     assert row['method_id'] == 'bootstrap'
     assert row['estimate'] == pytest.approx(ner_metrics_exact_match_macro_f1(data, entity_types)['macro_f1'])
 
@@ -735,18 +803,18 @@ def test_version_and_threshold_report_has_excel_cell_types():
     table = report['result_dataframes'][0]
     assert isinstance(table.at[0, '95% ДИ'], str)
     assert isinstance(table.at[0, 'Вывод'], str)
-    assert table.at[1, 'p-value'] is None
-    assert table.at[1, 'N B'] is None
-    assert 'Нулевой знаменатель' in table.at[1, 'Комментарий']
+    assert table.at[2, 'p-value'] is None
+    assert table.at[2, 'N B'] is None
+    assert 'ненулевым знаменателем' in table.at[2, 'Комментарий']
 
 
-def test_exact_comparison_with_nonzero_margin_uses_object_bootstrap():
-    """Проверяет переход к бутстрэпу при ненулевом пороге разности."""
+def test_paired_comparison_with_nonzero_margin():
+    """Проверяет применение порога разности в парном t-критерии."""
     a, b = _binary_data()
     row = _comparison(
         a, metric_agg='accuracy', extra_samplers={'B': _sampler(b)}, same_questions=True, comparison_margin=0.05
     )
-    assert row['method_id'] == 'bootstrap'
+    assert row['method_id'] == 'paired_t'
     assert row['reference'] == 0.05
     assert row['alternative'] == 'A − B > 0.05'
 
@@ -773,14 +841,17 @@ def test_semaphore_mode_keeps_the_same_p_values():
     """Проверяет цвет основной проверки и p-value при смене режима отображения."""
     a, _ = _binary_data()
     kwargs = {'metric_agg': 'accuracy', 'value_threshold': 0.7, 'metric_thresholds': {'recall': 0.98}}
-    info = valtest_stat_significance(_sampler(a), **kwargs)
-    rated = valtest_stat_significance(_sampler(a), is_info=False, **kwargs)
+    info = valtest_stat_significance(_sampler(a), is_info=True, **kwargs)
+    rated = valtest_stat_significance(_sampler(a), **kwargs)
     assert info['report']['semaphore'] == 'gray'
     assert rated['report']['semaphore'] == 'green'
     assert rated['precomputed'] == info['precomputed']
     rated_table = rated['report']['result_dataframes'][0]
-    assert rated_table['Результат теста'].tolist() == ['green', 'red']
-    pd.testing.assert_frame_equal(rated_table.drop(columns='Результат теста'), info['report']['result_dataframes'][0])
+    assert rated_table['Результат теста'].tolist() == ['green', 'green', 'red', 'red']
+    assert rated_table.at[0, 'Основание итогового светофора'] == 'Основной метод'
+    pd.testing.assert_frame_equal(
+        rated_table[info['report']['result_dataframes'][0].columns], info['report']['result_dataframes'][0]
+    )
 
 
 def test_rated_result_is_gray_if_primary_p_value_is_unavailable():
@@ -789,7 +860,7 @@ def test_rated_result_is_gray_if_primary_p_value_is_unavailable():
     rated = valtest_stat_significance(_sampler(a.iloc[:100]), metric_agg='accuracy', is_info=False)
     assert rated['precomputed']['p_value'] is None
     assert rated['report']['semaphore'] == 'gray'
-    assert rated['report']['result_dataframes'][0]['Результат теста'].tolist() == ['gray']
+    assert rated['report']['result_dataframes'][0]['Результат теста'].tolist() == ['gray', 'green']
 
 
 def test_rated_result_accepts_existing_custom_thresholds():
@@ -800,6 +871,47 @@ def test_rated_result_accepts_existing_custom_thresholds():
         metric_agg='accuracy',
         value_threshold=0.7,
         is_info=False,
-        semaphore_threshold=(0.000001, 0.01),
+        semaphore_threshold=(0.000000001, 0.01),
     )
     assert rated['report']['semaphore'] == 'yellow'
+
+
+def test_bootstrap_disagreement_keeps_t_default_and_records_validator_decision():
+    """Проверяет автоматический и экспертный светофоры на одних и тех же расчётах."""
+    data = pd.DataFrame({'score': np.repeat([1.0, 0.0], [92, 28])})
+    params = {'main_column': 'score', 'value_threshold': 0.7, 'random_state': 42, 'methods': ['bootstrap']}
+    original = valtest_stat_significance(_sampler(data), **params)
+    assert original['report']['semaphore'] == 'yellow'
+    assert original['report']['result_dataframes'][0]['Результат теста'].tolist() == ['yellow', 'red']
+    reason = 'Для этой дискретной метрики эмпирическое распределение учитывает массу на границе порога.'
+    saved = valtest_stat_significance(
+        None, **original['precomputed'], bootstrap_justification=reason
+    )
+    assert saved['report']['semaphore'] == 'red'
+    assert saved['precomputed']['comparisons'] == original['precomputed']['comparisons']
+    table = saved['report']['result_dataframes'][0]
+    assert table.at[1, 'Обоснование'] == reason
+    assert table.at[1, 'Основание итогового светофора'] == 'Бутстрэп выбран валидатором'
+    assert valtest_stat_significance(None, **saved['precomputed'])['report']['semaphore'] == 'red'
+    info = valtest_stat_significance(None, **saved['precomputed'], is_info=True)
+    assert info['report']['semaphore'] == 'gray'
+    changed_thresholds = valtest_stat_significance(None, **info['precomputed'], semaphore_threshold=(0.01, 0.06))
+    assert changed_thresholds['report']['semaphore'] == 'yellow'
+    assert valtest_stat_significance(None, **changed_thresholds['precomputed'])['report']['semaphore'] == 'red'
+    recalculated = valtest_stat_significance(_sampler(data), **(params | {'value_threshold': 0.5}), **saved['precomputed'])
+    assert recalculated['report']['semaphore'] == 'green'
+    assert 'cached_bootstrap_decision' not in recalculated['precomputed']
+    new_data = data.assign(score=np.repeat([1.0, 0.0], [115, 5]))
+    recalculated = valtest_stat_significance(_sampler(new_data), **params, **saved['precomputed'])
+    assert recalculated['report']['semaphore'] == 'green'
+    assert 'cached_bootstrap_decision' not in recalculated['precomputed']
+
+
+def test_bootstrap_override_rejects_empty_reason_and_requires_disagreement():
+    """Проверяет условия экспертного выбора бутстрэпа в обычном режиме."""
+    data = pd.DataFrame({'score': np.repeat([0.85, 0.9], [60, 60])})
+    default = valtest_stat_significance(_sampler(data), main_column='score', bootstrap_iterations=40)
+    with pytest.raises(ValueError, match='Укажите обоснование'):
+        valtest_stat_significance(None, **default['precomputed'], bootstrap_justification='  ')
+    with pytest.raises(ValueError, match='разные светофоры'):
+        valtest_stat_significance(None, **default['precomputed'], bootstrap_justification='Обоснование')

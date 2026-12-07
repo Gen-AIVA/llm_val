@@ -14,7 +14,7 @@ from llm_val.utils.report_helper import semaphore_by_threshold
 
 
 VERSION = 'genai_v4'
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 MIN_OBSERVATIONS = 101
 ROUNDING_TOLERANCE = 8 * np.finfo(float).eps
 OBJECT_ID_COLUMNS = ('session_id', 'question_id', 'sample_id', 'example_id', 'id')
@@ -39,9 +39,12 @@ METHOD_NAMES = {
     'fisher': 'Точный критерий Фишера',
     'delta': 'Дельта-метод',
     'student': 'Одновыборочный t-критерий',
+    'proportion_t': 'Одновыборочный t-критерий для доли',
+    'paired_t': 'Парный t-критерий',
     'welch': 'Критерий Уэлча',
     'wilcoxon': 'Парный критерий Уилкоксона',
     'bootstrap': 'Бутстрэп',
+    't_unavailable': 'T-test',
 }
 EXACT_METHODS = {'binomial', 'mcnemar', 'fisher'}
 
@@ -338,25 +341,27 @@ def _default_method(kind, compare_versions, paired):
         return 'delta'
     if kind in TERMS:
         if not compare_versions:
-            return 'binomial'
-        return 'mcnemar' if paired else 'fisher'
+            return 'proportion_t'
+        return 'paired_t' if paired else 'fisher'
     if kind == 'mean':
         if not compare_versions:
             return 'student'
-        return 'wilcoxon' if paired else 'welch'
-    return 'bootstrap'
+        return 'paired_t' if paired else 'welch'
+    return 't_unavailable'
 
 
-def _method_selection(default, methods, include_bootstrap, several_hypotheses, kind):
-    if methods:
-        selected = tuple(method for method in methods if method in (default, 'bootstrap'))
-        if not several_hypotheses and selected != methods:
-            invalid = next(method for method in methods if method not in selected)
+def _method_selection(default, requested, several_hypotheses, kind):
+    selected = (default, 'bootstrap')
+    if default == 'paired_t' and kind == 'mean':
+        selected += ('wilcoxon',)
+    optional = {'proportion_t': 'binomial', 'paired_t': 'mcnemar'}.get(default) if kind in TERMS else None
+    if optional in requested:
+        selected += (optional,)
+    if not several_hypotheses:
+        invalid = next((method for method in requested if method not in selected), None)
+        if invalid is not None:
             raise ValueError(f'Метод {invalid!r} не соответствует метрике {kind!r} и режиму сравнения.')
-        if selected:
-            return selected, True
-    automatic = (default, 'bootstrap') if include_bootstrap and default != 'bootstrap' else (default,)
-    return automatic, False
+    return selected
 
 
 def _require_bootstrap_support(comparison, kind):
@@ -435,7 +440,9 @@ def _bootstrap(comparison, kind, iterations, rng, ci_type):
     )
 
 
-def _exact(comparison, kind, method, iterations, rng, ci_type):
+def _exact(comparison, kind, method):
+    if not _exact_method_is_valid(comparison, kind):
+        raise UndefinedStatistic('Точный критерий неприменим при этом пороге или структуре наблюдений.')
     estimate = comparison.estimate(comparison.a, comparison.b)
     successes_a, trials_a = _binomial_trials(comparison.a, kind)
     if method == 'binomial':
@@ -456,15 +463,39 @@ def _exact(comparison, kind, method, iterations, rng, ci_type):
             for successes, trials in ((successes_a, trials_a), (successes_b, trials_b))
         ]
         p_value = stats.fisher_exact(table, alternative=comparison.alternative).pvalue
-    try:
-        draws = _resample(comparison, iterations, rng, kind=kind)
-    except UndefinedStatistic as error:
-        return Inference(p_value, estimate, None, None, f'Доверительный интервал недоступен. {error}')
     return Inference(
-        p_value,
-        estimate,
-        *_bootstrap_intervals(draws, estimate, ci_type),
-        'Доверительный интервал оценён бутстрэпом по объектам.',
+        p_value, estimate, None, None,
+        'Доверительный интервал для разности долей приведён в строке бутстрэпа при наличии расчёта.',
+    )
+
+
+def _t_inference(estimate, reference, alternative, error, df):
+    if not np.isfinite(error) or error <= 0:
+        raise UndefinedStatistic('t-критерий не определён при нулевой или неопределённой стандартной ошибке.')
+    t_score = (estimate - reference) / error
+    p_value = {
+        'greater': stats.t.sf(t_score, df),
+        'less': stats.t.cdf(t_score, df),
+        'two-sided': 2 * stats.t.sf(abs(t_score), df),
+    }[alternative]
+    return Inference(p_value, estimate, *_intervals(estimate, error, partial(stats.t.ppf, df=df)))
+
+
+def _proportion_t(comparison, kind):
+    successes, trials = _binomial_trials(comparison.a, kind)
+    if (trials > 1).any():
+        raise UndefinedStatistic('t-критерий для доли требует не более одного испытания на независимый объект.')
+    if comparison.paired:
+        other_successes, other_trials = _binomial_trials(comparison.b, kind)
+        if not np.array_equal(trials, other_trials):
+            raise UndefinedStatistic('Парный t-критерий требует одинакового набора испытаний у обеих моделей.')
+        scores = (successes - other_successes)[trials == 1]
+    else:
+        scores = successes[trials == 1]
+    if len(scores) < 2:
+        raise UndefinedStatistic(f'Для t-критерия {kind} нужно не менее двух испытаний с ненулевым знаменателем.')
+    return _t_inference(
+        float(scores.mean()), comparison.reference, comparison.alternative, stats.sem(scores), len(scores) - 1
     )
 
 
@@ -518,6 +549,13 @@ def _paired_mean_difference(a, b):
 
 def _mean_test(comparison, method, iterations, rng, ci_type):
     reference, alternative = comparison.reference, comparison.alternative
+    if method == 'paired_t':
+        differences = _paired_differences(comparison.a, comparison.b)
+        offset = differences[0]
+        centered = differences - offset
+        return _t_inference(
+            float(offset + centered.mean()), reference, alternative, stats.sem(centered), len(differences) - 1
+        )
     if method == 'wilcoxon':
         paired_differences = _paired_differences(comparison.a, comparison.b)
         ties = _at_reference(paired_differences, reference)
@@ -526,7 +564,8 @@ def _mean_test(comparison, method, iterations, rng, ci_type):
         estimate = float(np.median(paired_differences))
         draws = _resample(comparison, iterations, rng, _median_difference)
         return Inference(
-            p_value, estimate, *_bootstrap_intervals(draws, estimate, ci_type), 'Эффект — медиана парных разностей.'
+            p_value, estimate, *_bootstrap_intervals(draws, estimate, ci_type),
+            'Доверительный интервал медианы парных разностей оценён бутстрэпом.',
         )
     a = comparison.a['score']
     if method == 'welch':
@@ -550,47 +589,34 @@ def _mean_test(comparison, method, iterations, rng, ci_type):
 
 
 def _run_method(comparison, kind, method, iterations, rng, ci_type):
+    if method == 't_unavailable':
+        raise UndefinedStatistic('Для агрегации этой метрики методика предусматривает бутстрэп по объектам.')
     if method == 'bootstrap':
         return _bootstrap(comparison, kind, iterations, rng, ci_type)
     if method == 'delta':
         return _delta(comparison, kind)
     if method in EXACT_METHODS:
-        return _exact(comparison, kind, method, iterations, rng, ci_type)
+        return _exact(comparison, kind, method)
+    if kind in TERMS:
+        return _proportion_t(comparison, kind)
     return _mean_test(comparison, method, iterations, rng, ci_type)
 
 
-def _method_for_data(comparison, kind, method, explicit_methods):
-    if method not in EXACT_METHODS or _exact_method_is_valid(comparison, kind):
-        return method, ''
-    reason = 'Точный метод неприменим при этом пороге или структуре наблюдений.'
-    if explicit_methods:
-        raise UndefinedStatistic(reason)
-    return 'bootstrap', f'{reason} Использован бутстрэп по объектам.'
-
-
-def _evaluate(comparison, kind, methods, explicit_methods, iterations, rng, ci_type):
-    has_enough_rows = len(comparison.a) >= MIN_OBSERVATIONS and (
-        comparison.b is None or len(comparison.b) >= MIN_OBSERVATIONS
-    )
-    if not has_enough_rows:
-        yield from (
-            (method, None, 'Недостаточно наблюдений: требуется N > 100 в каждой выборке.') for method in methods
-        )
-        return
-    emitted = set()
+def _evaluate(comparison, kind, methods, iterations, rng, ci_type):
+    n = len(comparison.a) if comparison.b is None else min(len(comparison.a), len(comparison.b))
     for method in methods:
-        note = ''
-        selected = method
+        if method == 'bootstrap' and n < 2:
+            yield method, None, 'Для бутстрэпа требуется не менее двух наблюдений в каждой выборке.'
+            continue
+        if method not in {'bootstrap', 't_unavailable'} and n < MIN_OBSERVATIONS:
+            yield method, None, 'Недостаточно наблюдений: требуется N > 100 в каждой выборке.'
+            continue
         try:
-            selected, note = _method_for_data(comparison, kind, method, explicit_methods)
-            if selected in emitted:
-                continue
-            emitted.add(selected)
-            result = _run_method(comparison, kind, selected, iterations, rng, ci_type)
+            result = _run_method(comparison, kind, method, iterations, rng, ci_type)
         except UndefinedStatistic as error:
-            yield selected, None, ' '.join(part for part in (note, str(error)) if part)
+            yield method, None, str(error)
         else:
-            yield selected, result, ' '.join(part for part in (note, result.note) if part).strip()
+            yield method, result, result.note
 
 
 def _metric_value(frame, statistic):
@@ -607,8 +633,10 @@ def _plot(results):
     fig, axes = plt.subplots(len(eligible), 1, figsize=(8, 1.8 * len(eligible)), squeeze=False)
     for index, row in enumerate(eligible):
         ax = axes[index, 0]
+        if row['interval_99'] is not None:
+            ax.hlines(0, *row['interval_99'], color='tab:blue', alpha=0.45, linewidth=1, label='99% ДИ')
         low, high = row['interval_95']
-        ax.hlines(0, low, high, linewidth=2, label='95% ДИ')
+        ax.hlines(0, low, high, color='tab:blue', linewidth=3, label='95% ДИ')
         ax.plot(row['estimate'], 0, 'o', label='Оценка')
         ax.axvline(row['reference'], color='gray', linestyle='--', label='Граница H₀')
         ax.set_title(f'{row["metric"]} · {row["comparison"]} · {row["method"]}', fontsize=10)
@@ -624,7 +652,28 @@ def _p_value_color(p_value, threshold):
     return semaphore_by_threshold(p_value, threshold, greater_is_better=False, right_border_is_bigger=False)
 
 
-def report_significance(results, *, is_info, semaphore_threshold, significance_level, cache_version=CACHE_VERSION):
+def _semaphore_basis(results, colors, primary_index, justification):
+    bootstrap_index = next(
+        (i for i, row in enumerate(results) if row.get('is_main_comparison') and row['method_id'] == 'bootstrap'),
+        None,
+    )
+    primary_color = colors[primary_index]
+    bootstrap_color = 'gray' if bootstrap_index is None else colors[bootstrap_index]
+    disagreement = 'gray' not in (primary_color, bootstrap_color) and primary_color != bootstrap_color
+    if justification is not None:
+        if not isinstance(justification, str) or not justification.strip():
+            raise ValueError('Укажите обоснование, почему бутстрэп более показателен для метрики.')
+        if not disagreement:
+            raise ValueError('Выбор бутстрэпа возможен, когда оба метода дают разные светофоры основной проверки.')
+        return bootstrap_index, 'Бутстрэп выбран валидатором', disagreement
+    basis = 'Основной метод' if primary_color != 'gray' else 'Основная оценка недоступна'
+    return primary_index, basis, disagreement
+
+
+def report_significance(
+    results, *, is_info, semaphore_threshold, significance_level, bootstrap_justification=None,
+    cache_version=CACHE_VERSION,
+):
     """Формирует отчёт и сохраняет версию расчёта вместе с результатами."""
     rows = pd.DataFrame(
         {
@@ -649,15 +698,37 @@ def report_significance(results, *, is_info, semaphore_threshold, significance_l
         for row in results
     )
     rows = rows.astype(object).where(rows.notna(), None)
+    primary_index = next((i for i, row in enumerate(results) if row.get('is_primary')), 0)
     color = 'gray'
+    decision = None
+    if bootstrap_justification is not None and (is_info or cache_version != CACHE_VERSION):
+        raise ValueError('Выбор бутстрэпа требует обычного режима и результатов расчёта по текущей методике.')
     if not is_info:
         low, high = semaphore_threshold
         if not 0 <= low < high <= 1:
             raise ValueError('Границы светофора должны удовлетворять условию 0 ≤ low < high ≤ 1.')
         colors = [_p_value_color(row['p_value'], semaphore_threshold) for row in results]
         rows['Результат теста'] = colors
-        color = colors[0]
-    primary = results[0]
+        basis_index, basis, disagreement = _semaphore_basis(results, colors, primary_index, bootstrap_justification)
+        if cache_version != CACHE_VERSION:
+            basis = 'Сохранённый результат прежнего расчёта'
+        color = colors[basis_index]
+        rows['Основание итогового светофора'] = None
+        rows.at[basis_index, 'Основание итогового светофора'] = basis
+        if disagreement:
+            justification = rows.at[primary_index, 'Обоснование']
+            comparison = 'Основной метод и бутстрэп дают разные светофоры.'
+            rows.at[primary_index, 'Обоснование'] = f'{justification} {comparison}' if justification else comparison
+        if bootstrap_justification is not None:
+            rows.at[basis_index, 'Обоснование'] = bootstrap_justification.strip()
+            decision = {
+                'justification': bootstrap_justification.strip(),
+                'threshold': tuple(semaphore_threshold),
+                'p_value': results[basis_index]['p_value'],
+            }
+    if cache_version != CACHE_VERSION:
+        rows['Версия расчёта'] = 'Сохранённые результаты. Для расчёта по текущей методике передайте данные.'
+    primary = results[primary_index]
     precomputed = {
         'p_value': primary['p_value'],
         'methodology_version': VERSION,
@@ -665,6 +736,8 @@ def report_significance(results, *, is_info, semaphore_threshold, significance_l
         'cached_significance_level': significance_level,
         'comparisons': results,
     }
+    if decision is not None:
+        precomputed['cached_bootstrap_decision'] = decision
     if primary['interval_95'] is not None:
         precomputed['ci_low'], precomputed['ci_high'] = primary['interval_95']
         precomputed['ci_low_99'], precomputed['ci_high_99'] = primary['interval_99']
@@ -709,13 +782,13 @@ def run_significance(
     ner,
     alternative,
     methods,
-    include_bootstrap,
     iterations,
     ci_type,
     random_state,
     significance_level,
     is_info,
     semaphore_threshold,
+    bootstrap_justification,
 ):
     """Проверяет заданные гипотезы и формирует отчёт теста 5.3.4."""
     _validate_options(alternative, significance_level, iterations, ci_type)
@@ -731,40 +804,35 @@ def run_significance(
         statistic = _statistic_for_hypothesis(hypothesis)
         is_paired = paired and hypothesis.compare_versions
         default = _default_method(kind, hypothesis.compare_versions, is_paired)
-        selected, explicit_methods = _method_selection(default, methods, include_bootstrap, len(hypotheses) > 1, kind)
-        direction = 'less' if default in {'welch', 'wilcoxon'} else 'greater'
+        selected = _method_selection(default, methods, len(hypotheses) > 1, kind)
+        direction = 'less' if kind == 'mean' and hypothesis.compare_versions else 'greater'
         if index == 0 and alternative is not None:
             direction = alternative
         pairs = baselines.items() if hypothesis.compare_versions else (('Бизнес-порог', None),)
         for name, b in pairs:
             rows_a, rows_b = _samples(a, b, is_paired, kind, hypothesis.main_column, id_column, positive_label, ner)
             comparison = Comparison(rows_a, rows_b, is_paired, statistic, reference, direction)
-            results.extend(
-                _result_rows(
-                    hypothesis.label,
-                    name,
-                    comparison,
-                    kind,
-                    selected,
-                    explicit_methods,
-                    iterations,
-                    rng,
-                    ci_type,
-                    significance_level,
-                )
+            group = _result_rows(
+                hypothesis.label, name, comparison, kind, selected, iterations, rng, ci_type, significance_level
             )
+            if not results:
+                group[0]['is_primary'] = True
+                for row in group:
+                    row['is_main_comparison'] = True
+            results.extend(group)
     return report_significance(
         results, is_info=is_info, semaphore_threshold=semaphore_threshold, significance_level=significance_level,
+        bootstrap_justification=bootstrap_justification,
     )
 
 
-def _result_rows(label, name, comparison, kind, methods, explicit_methods, iterations, rng, ci_type, alpha):
+def _result_rows(label, name, comparison, kind, methods, iterations, rng, ci_type, alpha):
     value_a = _metric_value(comparison.a, comparison.statistic)
     value_b = _metric_value(comparison.b, comparison.statistic)
     alternative = {'greater': '>', 'less': '<', 'two-sided': '≠'}[comparison.alternative]
     parameter = 'A' if comparison.b is None else 'A − B'
     rows = []
-    for method, result, note in _evaluate(comparison, kind, methods, explicit_methods, iterations, rng, ci_type):
+    for method, result, note in _evaluate(comparison, kind, methods, iterations, rng, ci_type):
         ci_95 = None if result is None else result.ci_95
         ci_99 = None if result is None else result.ci_99
         rows.append(
@@ -789,8 +857,7 @@ def _result_rows(label, name, comparison, kind, methods, explicit_methods, itera
                 'comment': note,
             }
         )
-    if len(rows) > 1:
-        rows[0]['justification'] = _method_justification(rows, alpha)
+    rows[0]['justification'] = _method_justification(rows[:2], alpha)
     return rows
 
 
@@ -807,15 +874,12 @@ def _method_justification(rows, alpha):
     if not available:
         return 'Для выбранных методов p-value недоступны. Причины указаны в комментариях.'
     if len(available) < len(rows):
-        conclusion = available[0]['conclusion'] or 'Для решения по H₀ укажите уровень значимости.'
-        return f'Один из методов недоступен. Вывод опирается на доступный критерий. {conclusion}'
-    if len({row['effect'] for row in available}) > 1:
-        return 'Методы оценивают разные величины. Вывод о каждой величине приведён в её строке.'
+        return 'Один из методов недоступен. Причина указана в комментарии к методу.'
     if alpha is None:
         return 'Методы оценивают одну величину. Для общего решения по H₀ укажите уровень значимости.'
     rejected = {row['p_value'] < alpha for row in available}
     if len(rejected) > 1:
-        return f'При α={alpha:g} методы дают разные решения по H₀. Итог зависит от согласованного критерия.'
+        return f'При α={alpha:g} основной метод и бутстрэп дают разные решения по H₀.'
     decision = 'отклоняют' if rejected == {True} else 'не отклоняют'
     return f'Оба метода {decision} H₀ при α={alpha:g}.'
 
