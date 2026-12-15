@@ -5,7 +5,7 @@ from types import ModuleType, SimpleNamespace
 import pandas as pd
 import pytest
 
-from llm_val.val_test.data_quality.annotation_agreement import (
+from llm_val.val_test.data_quality.valtest_annotation_quality_agent import (
     ALPHA,
     CLASS_AGREEMENT,
     COHEN,
@@ -13,8 +13,8 @@ from llm_val.val_test.data_quality.annotation_agreement import (
     GWET,
     _color,
     _rate_band,
+    valtest_annotation_quality_agent,
 )
-from llm_val.val_test.data_quality.valtest_annotation_quality_agent import valtest_annotation_quality_agent
 
 
 COLUMN = 'quality_metric'

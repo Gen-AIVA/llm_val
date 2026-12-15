@@ -32,7 +32,7 @@ class Validation():
                  precomputed: tp.Optional[tp.Union[os.PathLike, tp.Dict]]=None):
         '''
         Конструктор
-        Параметры:
+        Parameters:
             sampler: Объект класса Sampler
             scorer: Объект класса Scorer
             param_config: Словарь с конфигурацией каждого теста.
@@ -62,11 +62,11 @@ class Validation():
                  save_word: bool=False) -> tp.Tuple[tp.Dict, tp.Dict]:
         '''
         Метод для проведения валидации
-        Параметры:
+        Parameters:
             save_res_pkl: Если True, то сохраняет результаты тестов в .pkl
             save_excel: Если True, то сохраняет результаты тестов в .xlsx
-            save_word: Если True, то сохраняет результаты тестов в .doc (планируется)
-        Результат:
+            save_word: Если True, то сохраняет результаты тестов в .doc (TODO)
+        Return:
             Кортеж со словарем с результатами тестов и со словарем с агрегацией по блокам
         '''
         tests_result = {}
@@ -119,22 +119,24 @@ class Validation():
                   prec_params: tp.Dict[str, tp.Any]) -> tp.Tuple[tp.Dict, tp.Dict]:
         '''
         Метод для запуска теста
-        Параметры:
+        Parameters:
             func_test: tp.Callable объект функции теста
             test_params: Параметры теста
             prec_params: Предподсчитанные значения теста
-        Результат:
+        Return:
             Кортеж с результатом теста и precomputed
         '''
         func_signature = inspect.signature(func_test)
         func_params = func_signature.parameters
-        params = {**(prec_params or {}), **test_params}
         if 'scorer' in func_params:
-            test_res = func_test(sampler=self.sampler,
+            test_res = func_test(sampler=self.sampler, 
                                 scorer=self.scorer,
-                                **params)
+                                **prec_params,
+                                **test_params)
         else:
-            test_res = func_test(sampler=self.sampler, **params)
+            test_res = func_test(sampler=self.sampler, 
+                                **prec_params,
+                                **test_params)
         return test_res['report'], test_res['precomputed']
 
 
@@ -145,7 +147,7 @@ class Validation():
                           filename: str):
         '''
         Метод для сохранения пиклов
-        Параметры:
+        Parameters:
             data: Данные, которые необходимо сохранить
             local_dir: Локальная директория, куда сохраняется пикл
             global_dir: Глобальная директория, куда сохраняется пикл
@@ -161,9 +163,9 @@ class Validation():
                           param_config: tp.Dict[str, tp.Any]) -> tp.Dict[str, tp.Any]:
         '''
         Метод для верификации параметров тестов
-        Параметры:
+        Parameters:
             param_config: Параметры тестов
-        Результат:
+        Return:
             Словарь с параметрами тестов, которые будут проведены
         '''
         wrong_test = []
@@ -184,9 +186,9 @@ class Validation():
                                      test_name: str) -> tp.Callable:
         '''
         Метод получения tp.Callable объекта по названию теста
-        Параметры:
+        Parameters:
             test_name: Название теста
-        Результат:
+        Return:
             tp.Callable объект функции теста
         '''
         path = self.desc_config.get(test_name)['target']
@@ -198,9 +200,9 @@ class Validation():
                       func_path: str) -> tp.Callable:
         '''
         Метод получения tp.Callable объекта по пути
-        Параметры:
+        Parameters:
             func_path: Путь до теста
-        Результат:
+        Return:
             tp.Callable объект
         '''
         return getattr(import_module(".".join(func_path.split(".")[:-1])), func_path.split(".")[-1])
@@ -210,9 +212,9 @@ class Validation():
                           save_dir: os.PathLike) -> os.PathLike:
         '''
         Метод создания директории с результатами тестов
-        Параметры:
+        Parameters:
             save_dir: Путь до директории для сохранения результатов
-        Результат:
+        Return:
             Путь до директории
         '''
         store_dir = os.path.join(save_dir,
@@ -225,9 +227,9 @@ class Validation():
                                err_msg: str) -> tp.Dict[str, tp.Any]:
         '''
         Метод создания словаря теста с ошибкой
-        Параметры:
+        Parameters:
             err_msg: Сообщение ошибки
-        Результат:
+        Return:
             Словарь с ошибкой
         '''
         return {'semaphore': 'gray',
@@ -239,9 +241,9 @@ class Validation():
                        semaphore_blocks: tp.Dict[str, tp.List[str]]) -> tp.Dict[str, tp.Any]:
         '''
         Метод агрегации светофоров в разрезе блоков
-        Параметры:
+        Parameters:
             semaphore_blocks: Словарь со списками цветов светофоров
-        Результат:
+        Return:
             Словарь с информацией о агрегации тестов в разрезе блоков
         '''
         block_color = {}
@@ -267,9 +269,9 @@ class Validation():
                     is_semaphore_desc_info: bool=False):
         '''
         Метод агрегации светофоров в разрезе блоков
-        Параметры:
+        Parameters:
             data: Словарь с результатами проведения тестов. 
-                Ключ - название теста, значение — отчёт по тесту
+                Ключ - название теста, значение - report по тестам
             agg_table: Словарь с агрегированными светофорами по блокам
                 Ключ - название блока, значение - информация о агрегации
             desc_config: Словрь с описанием тестов.
