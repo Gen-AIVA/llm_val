@@ -474,7 +474,7 @@ def test_exact_color_boundaries_after_fleiss_arithmetic(votes, final, value, col
     assert result['report']['semaphore'] == color
 
 
-def test_explicit_legacy_kappa_threshold_is_applied_in_rated_mode():
+def test_explicit_kappa_threshold_is_applied_in_rated_mode():
     """Проверяет отдельный порог каппы и серый светофор по умолчанию."""
     tables = _tables([[0, 0], [1, 1], [1, 0], [0, 0]], [0, 1, 1, 0])
     options = {'semaphore_threshold_cohen': (0.1, 0.45)}
@@ -495,7 +495,7 @@ def test_saved_agreement_can_be_reused_with_sampler():
     assert weighted['check'] == f'{COHEN} (linear)'
 
 
-def test_legacy_saved_agreement_can_be_rendered_without_sampler():
+def test_compact_saved_agreement_can_be_rendered_without_sampler():
     """Проверяет оформление сохранённых строк прежнего формата в информативном режиме."""
     rows = [{'criterion': COLUMN, 'check': COHEN, 'value': 0.5}]
     result = valtest_annotation_quality_agent(None, criteria_stats=rows)

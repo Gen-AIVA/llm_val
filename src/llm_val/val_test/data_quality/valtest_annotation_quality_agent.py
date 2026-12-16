@@ -18,8 +18,6 @@ from llm_val.utils.annotation_aggregation import (
 from llm_val.utils.report_helper import semaphore_by_threshold, worst_semaphore
 
 
-VERSION = 'genai_v4'
-CACHE_VERSION = 2
 IDS = ('session_id', 'assessor_id')
 COHEN = 'Каппа Коэна'
 FLEISS = 'Каппа Флейса'
@@ -50,7 +48,7 @@ def report_valtest_annotation_quality_agent(criteria_stats: tp.List[tp.Dict[str,
         Отчёт в формате llm_val.
     '''
     if thresholds is None:
-        table, color = _legacy_report_table(
+        table, color = _compact_report_table(
             criteria_stats, is_info, semaphore_threshold_spear, semaphore_threshold_krip,
             semaphore_threshold_cohen, semaphore_threshold_fleiss,
         )
@@ -59,8 +57,8 @@ def report_valtest_annotation_quality_agent(criteria_stats: tp.List[tp.Dict[str,
     return {'semaphore': color, 'result_plots': [], 'result_dataframes': [table]}
 
 
-def _legacy_report_table(criteria_stats, is_info, semaphore_threshold_spear, semaphore_threshold_krip,
-                         semaphore_threshold_cohen, semaphore_threshold_fleiss):
+def _compact_report_table(criteria_stats, is_info, semaphore_threshold_spear, semaphore_threshold_krip,
+                          semaphore_threshold_cohen, semaphore_threshold_fleiss):
     thresholds = {
         'Попарный коэф. Спирмена': semaphore_threshold_spear,
         ALPHA: semaphore_threshold_krip,
@@ -130,8 +128,6 @@ def valtest_annotation_quality_agent(sampler: tp.Optional[tp.Union[Sampler, tp.D
                                      initial_rating_column: tp.Optional[str] = None,
                                      rating_order_column: tp.Optional[str] = None,
                                      semaphore_thresholds: tp.Optional[tp.Mapping[str, tp.Tuple[float, float]]] = None,
-                                     methodology_version: tp.Optional[str] = None,
-                                     cache_version: tp.Optional[int] = None,
                                      cached_parameters: tp.Optional[tp.Dict[str, tp.Any]] = None,
                                      **kwargs) -> tp.Dict[str, tp.Dict[str, tp.Any]]:
     """Оценивает согласованность асессоров по тесту 5.3.2 методики GenAI.
@@ -156,21 +152,23 @@ def valtest_annotation_quality_agent(sampler: tp.Optional[tp.Union[Sampler, tp.D
 
     По умолчанию is_info=True даёт серый светофор. В обычном режиме итоговый
     цвет определяется по худшей основной проверке. Явно заданные пороги
-    для альфы и капп имеют приоритет над общим порогом. Параметры корреляции
-    Спирмена применяются в valtest_annotation_quality_agent_legacy.
+    для альфы и капп имеют приоритет над общим порогом. Порог Спирмена
+    применяется при оформлении сохранённых результатов с этой проверкой.
     """
-    if sampler is None and criteria_stats is not None and methodology_version is None:
-        return valtest_annotation_quality_agent_legacy(
-            sampler=None, criteria_stats=criteria_stats, is_info=is_info,
+    detailed_stats = bool(criteria_stats) and all('primary' in row for row in criteria_stats)
+    if sampler is None and criteria_stats is not None and not detailed_stats:
+        report = report_valtest_annotation_quality_agent(
+            criteria_stats, is_info=is_info,
             semaphore_threshold_spear=semaphore_threshold_spear or (0.3, 0.6),
             semaphore_threshold_krip=semaphore_threshold_krip or (0.1, 0.4),
             semaphore_threshold_cohen=semaphore_threshold_cohen or (0.4, 0.8),
             semaphore_threshold_fleiss=semaphore_threshold_fleiss or (0.4, 0.8),
         )
+        return {'report': report, 'precomputed': {'criteria_stats': criteria_stats}}
     if min_periods is not None or semaphore_threshold_spear is not None:
         warnings.warn(
-            'Параметры Спирмена min_periods и semaphore_threshold_spear относятся к '
-            'valtest_annotation_quality_agent_legacy.',
+            'Текущая методика согласованности не использует параметры Спирмена '
+            'min_periods и semaphore_threshold_spear.',
             FutureWarning,
             stacklevel=2,
         )
@@ -195,16 +193,14 @@ def valtest_annotation_quality_agent(sampler: tp.Optional[tp.Union[Sampler, tp.D
         'initial_rating_column': initial_rating_column, 'rating_order_column': rating_order_column,
         'explicit_final_labels': final_labels is not None,
     }
-    use_saved = methodology_version == VERSION and criteria_stats is not None and (
-        sampler is None or (
-            cache_version == CACHE_VERSION and cached_parameters == parameters and final_labels is None
-        )
+    use_saved = detailed_stats and (
+        sampler is None or (cached_parameters == parameters and final_labels is None)
     )
     if use_saved:
         parameters = cached_parameters
     else:
         if sampler is None:
-            raise ValueError('Для расчёта по v4 требуются индивидуальные оценки асессоров.')
+            raise ValueError('Для расчёта требуются индивидуальные оценки асессоров.')
         sample = sampler[data_type] if exec_env == 'sberds' or isinstance(sampler, dict) else getattr(sampler, data_type)
         if final_labels is None and data_type == 'test' and isinstance(sampler, FastTrackSampler):
             final_labels = getattr(sampler, 'final_labels', None)
@@ -214,13 +210,9 @@ def valtest_annotation_quality_agent(sampler: tp.Optional[tp.Union[Sampler, tp.D
             ratings, _as_final_table(final, ratings), metric_columns, specs,
             dynamic=dynamic_overlap, flag=initial_rating_column, order=rating_order_column,
         )
-        cache_version = CACHE_VERSION
     return {
         'report': report_valtest_annotation_quality_agent(criteria_stats, is_info=is_info, thresholds=thresholds),
-        'precomputed': {
-            'criteria_stats': criteria_stats, 'methodology_version': VERSION,
-            'cache_version': cache_version, 'cached_parameters': parameters,
-        },
+        'precomputed': {'criteria_stats': criteria_stats, 'cached_parameters': parameters},
     }
 
 
@@ -717,7 +709,7 @@ def _annotate(rows, column, spec, ratings):
     for row in rows:
         comment = ' '.join([*notes, row['comment']]).strip()
         if row['value'] is not None and not comment:
-            comment = 'Основной коэффициент по правилам v4.' if row['primary'] else 'Дополнительный результат.'
+            comment = 'Основной коэффициент по методике GenAI.' if row['primary'] else 'Дополнительный результат.'
         yield dict(
             row,
             criterion=column,
@@ -773,56 +765,6 @@ def _color(value, method, thresholds):
             value = bound
             break
     return semaphore_by_threshold(value, (low, high), left_border_is_bigger=False, right_border_is_bigger=False)
-
-
-def valtest_annotation_quality_agent_legacy(sampler: tp.Optional[tp.Union[Sampler, tp.Dict[str, tp.Any]]],
-                                     data_type: str='test',
-                                     min_periods: int=1,
-                                     metric_columns: tp.Optional[tp.List[str]]=None,
-                                     semaphore_threshold_spear: tp.Tuple[float, float]=(0.3, 0.6),
-                                     semaphore_threshold_krip: tp.Tuple[float, float]=(0.1, 0.4),
-                                     semaphore_threshold_cohen: tp.Tuple[float, float]=(0.4, 0.8),
-                                     semaphore_threshold_fleiss: tp.Tuple[float, float]=(0.4, 0.8),
-                                     exec_env: str='default',
-                                     is_info: bool=False,
-                                     criteria_stats: tp.Optional[tp.List[tp.Dict[str, tp.Any]]]=None,
-                                     **kwargs) -> tp.Dict[str, tp.Dict[str, tp.Any]]:
-    '''
-    Оценка качества разметки на основании согласованности асессоров
-    Параметры:
-        sampler: Объект класса Sampler или словарь с данными
-        data_type: Тип данных, на которых производится расчет метрики.
-            Указывается имя атрибута семплера.
-        min_periods: Минимальное количество не np.nan элементов
-            для подсчета корреляции Спирмена между асессорами
-        metric_columns: Список названий колонок с метриками.
-            Если None — используются все колонки с суффиксом _metric
-        semaphore_threshold_spear: Границы светофора для корреляции Спирмена
-        semaphore_threshold_krip: Границы светофора для альфы Криппендорфа
-        semaphore_threshold_cohen: Границы светофора для Каппы Коэна
-        semaphore_threshold_fleiss: Границы светофора для Каппы Флейса
-        exec_env: Среда исполнения ('default' или 'sberds')
-        is_info: True, если тест информативный
-        criteria_stats: Предподсчитанный список статистик по критериям
-    Результат:
-        Словарь в соответствии с концепцией llm_val
-    '''
-    if criteria_stats is None:
-        criteria_stats = compute_agreement_stats(
-            sampler=sampler,
-            data_type=data_type,
-            min_periods=min_periods,
-            metric_columns=metric_columns,
-            exec_env=exec_env)
-    report = report_valtest_annotation_quality_agent(
-        criteria_stats=criteria_stats,
-        semaphore_threshold_spear=semaphore_threshold_spear,
-        semaphore_threshold_krip=semaphore_threshold_krip,
-        semaphore_threshold_cohen=semaphore_threshold_cohen,
-        semaphore_threshold_fleiss=semaphore_threshold_fleiss,
-        is_info=is_info)
-    return {'report': report,
-            'precomputed': {'criteria_stats': criteria_stats}}
 
 
 def compute_agreement_stats(sampler: tp.Union[Sampler, tp.Dict[str, tp.Any]],

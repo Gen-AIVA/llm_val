@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 from llm_val.val_test.data_quality.valtest_annotation_quality_agent import (
     report_valtest_annotation_quality_agent,
-    valtest_annotation_quality_agent_legacy as valtest_annotation_quality_agent,
+    valtest_annotation_quality_agent,
     classify_annotation_type,
     select_agreement_check,
     compute_agreement_stats,
@@ -326,7 +326,7 @@ class TestValtestAnnotation:
         stats = [{'criterion': 'quality_metric',
                   'check': 'Каппа Флейса', 'value': 0.85}]
         result = valtest_annotation_quality_agent(
-            sampler=None, criteria_stats=stats)
+            sampler=None, criteria_stats=stats, is_info=False)
         assert result['precomputed']['criteria_stats'] == stats
         assert result['report']['semaphore'] == 'green'
 
@@ -334,4 +334,4 @@ class TestValtestAnnotation:
         sampler = MagicMock()
         sampler.test = {'X': _make_binary_data()}
         result = valtest_annotation_quality_agent(sampler)
-        assert set(result['precomputed'].keys()) == {'criteria_stats'}
+        assert set(result['precomputed']) == {'criteria_stats', 'cached_parameters'}
