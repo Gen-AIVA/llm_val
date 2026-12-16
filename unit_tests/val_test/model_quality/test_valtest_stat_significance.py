@@ -12,9 +12,7 @@ from llm_val.sampler.BinaryClassSampler import BinaryClassSampler
 from llm_val.sampler.MMLUSampler import MMLUSampler
 from llm_val.sampler.MultiCriterionSampler import MultiCriterionSampler
 from llm_val.scorer.BinaryClassScorer import BinaryClassScorer
-from llm_val.val_test.model_quality.valtest_stat_significance import (
-    valtest_stat_significance_legacy as valtest_stat_significance,
-)
+from llm_val.val_test.model_quality.valtest_stat_significance import valtest_stat_significance
 
 
 DATA_PATH = 'data/data_mmlu.pkl'

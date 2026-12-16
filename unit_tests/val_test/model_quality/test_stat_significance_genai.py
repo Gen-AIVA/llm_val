@@ -16,8 +16,10 @@ from llm_val.scorer.NerScorer import NerScorer
 from llm_val.scorer.UniversalScorer import UniversalScorer
 from llm_val.utils.metrics import METRICS
 from llm_val.utils.ner_metrics import NER_METRICS, ner_metrics_exact_match_macro_f1, ner_metrics_exact_match_micro_f1
-from llm_val.val_test.model_quality.stat_significance import _p_value_color
-from llm_val.val_test.model_quality.valtest_stat_significance import valtest_stat_significance
+from llm_val.val_test.model_quality.valtest_stat_significance import (
+    _p_value_color,
+    valtest_stat_significance_genai,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +48,7 @@ def _sampler(frame, x=None):
 
 def _comparison(a, *, method=None, **kwargs):
     kwargs.setdefault('bootstrap_iterations', 40)
-    result = valtest_stat_significance(_sampler(a), **kwargs)
+    result = valtest_stat_significance_genai(_sampler(a), **kwargs)
     rows = result['precomputed']['comparisons']
     return rows[0] if method is None else next(row for row in rows if row['method_id'] == method)
 
@@ -198,7 +200,7 @@ def test_missing_counter_and_pair_ids():
 def test_clustered_counts_keep_bootstrap_when_t_is_unavailable():
     """Проверяет бутстрэп по документам с несколькими сущностями."""
     counts = pd.DataFrame({'TP': np.tile([2, 3], 65), 'FP': np.tile([0, 2], 65), 'FN': 1})
-    result = valtest_stat_significance(_sampler(counts), metric_agg='recall', value_threshold=0.7)
+    result = valtest_stat_significance_genai(_sampler(counts), metric_agg='recall', value_threshold=0.7)
     primary, bootstrap = result['precomputed']['comparisons']
     assert primary['method_id'] == 'proportion_t'
     assert primary['p_value'] is None
@@ -211,7 +213,7 @@ def test_clustered_counts_keep_bootstrap_when_t_is_unavailable():
 def test_bootstrap_cannot_estimate_precision_from_one_informative_object(true_positives):
     """Проверяет причину недоступности t-критерия и бутстрэпа при одном объекте."""
     counts = pd.DataFrame({'TP': [true_positives] + [0] * 100, 'FP': 0, 'FN': 0})
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(counts),
         metric_agg='precision',
         value_threshold=0.9,
@@ -251,7 +253,7 @@ def test_exact_comparison_keeps_p_value_when_bootstrap_interval_is_unavailable()
 def test_mean_methods_and_retained_plots():
     """Проверяет вывод нескольких методов, доверительных интервалов и графика в одном отчёте."""
     a = pd.DataFrame({'score': np.linspace(0.3, 0.9, 125)})
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(a), main_column='score', bootstrap_iterations=40, value_threshold=0.55
     )
     student, bootstrap = result['precomputed']['comparisons']
@@ -268,7 +270,7 @@ def test_mean_methods_and_retained_plots():
 def test_constant_mean_at_threshold_has_no_significant_improvement():
     """Проверяет равенство порогу на постоянной выборке с учётом округления."""
     a = pd.DataFrame({'score': np.full(150, 0.7)})
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(a), main_column='score', value_threshold=0.7, bootstrap=True,
         bootstrap_iterations=20, significance_level=0.05,
     )
@@ -346,7 +348,7 @@ def test_paired_effect_uses_signed_difference_for_unsigned_scores():
     """Проверяет эффект, интервал и p-value для беззнаковых оценок."""
     a = pd.DataFrame({'session_id': np.arange(125), 'score': np.zeros(125, dtype=np.uint8)})
     b = a.assign(score=np.ones(len(a), dtype=np.uint8))
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(a), main_column='score', extra_samplers={'B': _sampler(b)}, same_questions=True,
         methods=['wilcoxon', 'bootstrap'], bootstrap_iterations=20,
     )
@@ -363,7 +365,7 @@ def test_large_common_offset_is_removed_before_mean_comparison():
     """Проверяет разность средних, равную единице, при общем уровне 10**16."""
     a = pd.DataFrame({'score': np.repeat([1e16, 1e16 + 2], 64)})
     b = a.assign(score=1e16)
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(a), main_column='score', extra_samplers={'B': _sampler(b)}, alternative='greater',
         methods=['welch', 'bootstrap'], bootstrap_iterations=20,
     )
@@ -400,34 +402,33 @@ def test_named_index_and_explicit_identifier_are_treated_as_ids():
 def test_saved_mean_p_value_is_recomputed_with_sampler(bootstrap):
     """Проверяет пересчёт скалярного p-value прежнего формата по двум методам."""
     a = pd.DataFrame({'score': np.linspace(0, 1, 125)})
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(a), main_column='score', value_threshold=0.65, p_value=0.001, bootstrap=bootstrap,
         bootstrap_iterations=20, random_state=42,
     )
     assert result['precomputed']['p_value'] > 0.95
     assert result['report']['semaphore'] == 'red'
     assert len(result['report']['result_plots'][0].axes) == 2
-    archived = valtest_stat_significance(None, p_value=0.001)
+    archived = valtest_stat_significance_genai(None, p_value=0.001)
     assert archived['report']['semaphore'] == 'gray'
     assert archived['precomputed']['p_value'] == 0.001
 
 
-def test_archived_v2_calculation_keeps_historical_display_default():
+def test_saved_comparisons_without_primary_method_are_informative_by_default():
     """Проверяет восстановление прежнего отчёта, содержащего только бутстрэп."""
     data = pd.DataFrame({'score': np.linspace(0.7, 0.9, 125)})
-    original = valtest_stat_significance(_sampler(data), main_column='score', bootstrap_iterations=30)
+    original = valtest_stat_significance_genai(_sampler(data), main_column='score', bootstrap_iterations=30)
     saved = original['precomputed']
     archived = {
         **saved,
-        'cache_version': 2,
         'comparisons': [
             {name: value for name, value in saved['comparisons'][1].items() if name != 'is_main_comparison'}
         ],
     }
-    restored = valtest_stat_significance(None, **archived)
+    restored = valtest_stat_significance_genai(None, **archived)
     assert restored['report']['semaphore'] == 'gray'
-    assert 'Версия расчёта' in restored['report']['result_dataframes'][0]
-    restored = valtest_stat_significance(None, **archived, is_info=False)
+    assert 'Результат теста' not in restored['report']['result_dataframes'][0]
+    restored = valtest_stat_significance_genai(None, **archived, is_info=False)
     assert restored['report']['semaphore'] == 'green'
     assert restored['report']['result_dataframes'][0].at[0, 'Основание итогового светофора'].startswith('Сохранённый')
 
@@ -436,7 +437,7 @@ def test_paired_t_constant_decimal_difference_is_undefined():
     """Проверяет нулевую дисперсию парных разностей с дробным общим сдвигом."""
     a = pd.DataFrame({'session_id': range(120), 'score': 0.1})
     b = a.assign(score=0.0)
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(a), main_column='score', extra_samplers={'B': _sampler(b)}, same_questions=True,
         comparison_margin=0.2, bootstrap_iterations=30,
     )
@@ -447,19 +448,19 @@ def test_paired_t_constant_decimal_difference_is_undefined():
     assert result['report']['semaphore'] == 'gray'
 
 
-def test_saved_v4_comparisons_are_reused_with_sampler():
+def test_saved_comparisons_are_reused_with_sampler():
     """Проверяет восстановление таблицы и графика по сохранённым сравнениям."""
     a = pd.DataFrame({'score': np.linspace(0.3, 0.9, 125)})
-    original = valtest_stat_significance(_sampler(a), main_column='score', significance_level=0.05)
+    original = valtest_stat_significance_genai(_sampler(a), main_column='score', significance_level=0.05)
     saved = original['precomputed']
-    restored = valtest_stat_significance(_sampler(a.copy()), main_column='score', significance_level=0.05, **saved)
+    restored = valtest_stat_significance_genai(_sampler(a.copy()), main_column='score', significance_level=0.05, **saved)
     assert restored['precomputed'] == saved
     assert restored['report']['semaphore'] == original['report']['semaphore']
     assert len(restored['report']['result_plots']) == len(original['report']['result_plots'])
     pd.testing.assert_frame_equal(
         restored['report']['result_dataframes'][0], original['report']['result_dataframes'][0],
     )
-    changed = valtest_stat_significance(_sampler(a), main_column='score', significance_level=0.05,
+    changed = valtest_stat_significance_genai(_sampler(a), main_column='score', significance_level=0.05,
                                         value_threshold=0.9, **saved)
     assert changed['precomputed']['p_value'] > 0.95
 
@@ -488,7 +489,7 @@ def test_stage_call_contract_and_additional_thresholds():
     """Проверяет штатный вызов с семплером и вывод отдельных метрик в отчёт."""
     a, _ = _binary_data()
     sampler = BinaryClassSampler(a.rename(columns={'true_answer': 'label', 'session_id': 'text'}))
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         sampler,
         None,
         'accuracy_score',
@@ -509,7 +510,7 @@ def test_additional_threshold_uses_its_own_alternative():
     data = pd.DataFrame(
         {'score': [2, 3, 4, 3, 5] * 24, 'true_answer': [0, 0, 1, 1, 1] * 24, 'model_answer': [0, 1, 1, 1, 0] * 24}
     )
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(data),
         main_column='score',
         value_threshold=4.5,
@@ -525,7 +526,7 @@ def test_additional_threshold_uses_its_own_alternative():
 def test_additional_threshold_does_not_replace_primary_threshold():
     """Проверяет вывод двух порогов одной метрики и порядок результатов."""
     a, _ = _binary_data()
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(a), metric_agg='f1', value_threshold=0.7, metric_thresholds={'F1': 0.55}
     )
     primary, _, additional, _ = result['precomputed']['comparisons']
@@ -537,7 +538,7 @@ def test_additional_threshold_reuses_same_scorer_formula():
     """Проверяет применение пользовательской формулы F1 для обоих порогов."""
     data = pd.DataFrame({'text': np.arange(120), 'label': [0] * 90 + [1] * 30, 'model_answer': [0] * 110 + [1] * 10})
     scorer = BinaryClassScorer({'f1_score': {'call': partial(f1_score, average='macro'), 'is_singlecol': False}})
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         BinaryClassSampler(data),
         scorer,
         'f1_score',
@@ -557,7 +558,7 @@ def test_additional_threshold_reuses_same_scorer_formula():
 def test_additional_accuracy_uses_binary_scores_with_mean_scorer():
     """Проверяет выбор отдельного столбца с бинарными оценками для Accuracy."""
     data = pd.DataFrame({'latency': [1, 2, 3] * 40, 'metric_value': [1, 1, 0] * 40})
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(data),
         UniversalScorer(METRICS),
         main_metric='single_mean_latency',
@@ -573,7 +574,7 @@ def test_additional_accuracy_uses_binary_scores_with_mean_scorer():
 def test_second_threshold_matches_explicit_primary_metric_kind():
     """Проверяет применение выбранного столбца Accuracy для обоих порогов."""
     data = pd.DataFrame({'correctness': [1] * 108 + [0] * 12, 'metric_value': [1] * 24 + [0] * 96})
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(data),
         metric_kind='accuracy',
         main_column='correctness',
@@ -587,7 +588,7 @@ def test_second_threshold_matches_explicit_primary_metric_kind():
 def test_explicit_primary_kind_does_not_override_distinct_additional_metric():
     """Проверяет расчёт F1 для дополнительного порога при основной метрике Accuracy."""
     a, _ = _binary_data()
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(a),
         metric_agg='f1_score',
         metric_kind='accuracy',
@@ -602,7 +603,7 @@ def test_explicit_primary_kind_does_not_override_distinct_additional_metric():
 def test_second_threshold_accepts_primary_custom_metric_key():
     """Проверяет второй бизнес-порог для пользовательской метрики."""
     data = pd.DataFrame({'score': np.linspace(0.3, 0.9, 120)})
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(data),
         metric_agg='custom_score',
         calc_metric_fn=lambda rows: rows['score'].mean(),
@@ -619,7 +620,7 @@ def test_second_threshold_accepts_primary_custom_metric_key():
 def test_methods_are_selected_per_hypothesis(methods):
     """Проверяет выбор подходящего метода для каждой гипотезы."""
     a, _ = _binary_data()
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(a), metric_agg='precision', metric_thresholds={'f1': 0.55}, methods=methods
     )
     optional = ['binomial'] if 'binomial' in methods else []
@@ -631,7 +632,7 @@ def test_methods_are_selected_per_hypothesis(methods):
 def test_report_justifies_consistent_conclusions_for_one_effect():
     """Проверяет обоснование вывода по одной гипотезе при использовании двух методов."""
     data = pd.DataFrame({'score': np.tile([0.8, 0.9], 60)})
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(data),
         main_column='score',
         value_threshold=0.7,
@@ -649,7 +650,7 @@ def test_report_separates_wilcoxon_and_bootstrap_effects():
     """Проверяет раздельное отображение медианы и среднего парных разностей."""
     a = pd.DataFrame({'session_id': range(120), 'score': [0.52] * 105 + [0.10] * 15})
     b = a.assign(score=0.5)
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(a),
         main_column='score',
         extra_samplers={'B': _sampler(b)},
@@ -683,7 +684,7 @@ def test_uses_configured_scorer_for_metric_alias(key, score, estimate, method):
     data = pd.DataFrame({'text': np.arange(120), 'label': [0] * 90 + [1] * 30, 'model_answer': [0] * 110 + [1] * 10})
     sampler = BinaryClassSampler(data)
     scorer = BinaryClassScorer({'f1_score': {'call': score, 'is_singlecol': False}})
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         sampler, scorer, key, main_column='metric_value', value_threshold=0.6, bootstrap_iterations=40, random_state=7
     )
     row = next(item for item in result['precomputed']['comparisons'] if item['method_id'] == method)
@@ -735,7 +736,7 @@ def test_ner_native_f1_paired():
     entity_types = ['NAME', 'PLACE']
     sampler = NerSampler(data, entity_types)
     other = NerSampler(baseline.sample(frac=1, random_state=10), entity_types)
-    result = valtest_stat_significance(sampler, metric_agg='f1', extra_samplers={'B': other}, same_questions=True)
+    result = valtest_stat_significance_genai(sampler, metric_agg='f1', extra_samplers={'B': other}, same_questions=True)
     row = result['precomputed']['comparisons'][0]
     expected = [ner_metrics_exact_match_micro_f1(frame, entity_types)['micro_f1'] for frame in (data, baseline)]
     assert row['method_id'] == 'delta'
@@ -749,9 +750,9 @@ def test_ner_cache_recalculates_when_entity_types_change():
     sampler = _sampler(data)
     sampler.entity_types = ['NAME']
     options = {'metric_agg': 'f1', 'bootstrap_iterations': 20}
-    original = valtest_stat_significance(sampler, **options)
+    original = valtest_stat_significance_genai(sampler, **options)
     sampler.entity_types = ['PLACE']
-    new = valtest_stat_significance(sampler, **options, **original['precomputed'])
+    new = valtest_stat_significance_genai(sampler, **options, **original['precomputed'])
     results = new['precomputed']['comparisons']
     expected = ner_metrics_exact_match_micro_f1(data, ['PLACE'])['micro_f1']
     assert results[0]['metric_a'] == pytest.approx(expected)
@@ -764,7 +765,7 @@ def test_ner_registered_micro_f1_uses_delta_method(key):
     data = _ner_data()
     sampler = NerSampler(data, ['NAME', 'PLACE'])
     scorer = NerScorer({key: NER_METRICS[key]})
-    result = valtest_stat_significance(sampler, scorer, key)
+    result = valtest_stat_significance_genai(sampler, scorer, key)
     row = result['precomputed']['comparisons'][0]
     assert row['method_id'] == 'delta'
     assert row['metric_a'] == pytest.approx(scorer.calc(sampler)['micro_f1'])
@@ -775,7 +776,7 @@ def test_ner_custom_macro_f1_scoring():
     data = _ner_data()
     entity_types = ['NAME', 'PLACE']
     scorer = NerScorer({'ner': {'call': ner_metrics_exact_match_macro_f1, 'is_singlecol': False}})
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         NerSampler(data, entity_types), scorer, 'ner', main_metric='macro_f1', bootstrap_iterations=15
     )
     primary, row = result['precomputed']['comparisons']
@@ -789,7 +790,7 @@ def test_version_and_threshold_report_has_excel_cell_types():
     """Проверяет вывод нескольких гипотез с пропусками в одной таблице отчёта."""
     a, b = _binary_data()
     a['model_answer'] = 0
-    result = valtest_stat_significance(
+    result = valtest_stat_significance_genai(
         _sampler(a),
         metric_agg='accuracy',
         extra_samplers={'B': _sampler(b)},
@@ -841,8 +842,8 @@ def test_semaphore_mode_keeps_the_same_p_values():
     """Проверяет цвет основной проверки и p-value при смене режима отображения."""
     a, _ = _binary_data()
     kwargs = {'metric_agg': 'accuracy', 'value_threshold': 0.7, 'metric_thresholds': {'recall': 0.98}}
-    info = valtest_stat_significance(_sampler(a), is_info=True, **kwargs)
-    rated = valtest_stat_significance(_sampler(a), **kwargs)
+    info = valtest_stat_significance_genai(_sampler(a), is_info=True, **kwargs)
+    rated = valtest_stat_significance_genai(_sampler(a), **kwargs)
     assert info['report']['semaphore'] == 'gray'
     assert rated['report']['semaphore'] == 'green'
     assert rated['precomputed'] == info['precomputed']
@@ -857,7 +858,7 @@ def test_semaphore_mode_keeps_the_same_p_values():
 def test_rated_result_is_gray_if_primary_p_value_is_unavailable():
     """Проверяет серый светофор в обычном режиме при недостаточном размере выборки."""
     a, _ = _binary_data()
-    rated = valtest_stat_significance(_sampler(a.iloc[:100]), metric_agg='accuracy', is_info=False)
+    rated = valtest_stat_significance_genai(_sampler(a.iloc[:100]), metric_agg='accuracy', is_info=False)
     assert rated['precomputed']['p_value'] is None
     assert rated['report']['semaphore'] == 'gray'
     assert rated['report']['result_dataframes'][0]['Результат теста'].tolist() == ['gray', 'green']
@@ -866,7 +867,7 @@ def test_rated_result_is_gray_if_primary_p_value_is_unavailable():
 def test_rated_result_accepts_existing_custom_thresholds():
     """Проверяет применение заданных границ светофора к рассчитанному p-value."""
     a, _ = _binary_data()
-    rated = valtest_stat_significance(
+    rated = valtest_stat_significance_genai(
         _sampler(a),
         metric_agg='accuracy',
         value_threshold=0.7,
@@ -880,11 +881,11 @@ def test_bootstrap_disagreement_keeps_t_default_and_records_validator_decision()
     """Проверяет автоматический и экспертный светофоры на одних и тех же расчётах."""
     data = pd.DataFrame({'score': np.repeat([1.0, 0.0], [92, 28])})
     params = {'main_column': 'score', 'value_threshold': 0.7, 'random_state': 42, 'methods': ['bootstrap']}
-    original = valtest_stat_significance(_sampler(data), **params)
+    original = valtest_stat_significance_genai(_sampler(data), **params)
     assert original['report']['semaphore'] == 'yellow'
     assert original['report']['result_dataframes'][0]['Результат теста'].tolist() == ['yellow', 'red']
     reason = 'Для этой дискретной метрики эмпирическое распределение учитывает массу на границе порога.'
-    saved = valtest_stat_significance(
+    saved = valtest_stat_significance_genai(
         None, **original['precomputed'], bootstrap_justification=reason
     )
     assert saved['report']['semaphore'] == 'red'
@@ -892,17 +893,17 @@ def test_bootstrap_disagreement_keeps_t_default_and_records_validator_decision()
     table = saved['report']['result_dataframes'][0]
     assert table.at[1, 'Обоснование'] == reason
     assert table.at[1, 'Основание итогового светофора'] == 'Бутстрэп выбран валидатором'
-    assert valtest_stat_significance(None, **saved['precomputed'])['report']['semaphore'] == 'red'
-    info = valtest_stat_significance(None, **saved['precomputed'], is_info=True)
+    assert valtest_stat_significance_genai(None, **saved['precomputed'])['report']['semaphore'] == 'red'
+    info = valtest_stat_significance_genai(None, **saved['precomputed'], is_info=True)
     assert info['report']['semaphore'] == 'gray'
-    changed_thresholds = valtest_stat_significance(None, **info['precomputed'], semaphore_threshold=(0.01, 0.06))
+    changed_thresholds = valtest_stat_significance_genai(None, **info['precomputed'], semaphore_threshold=(0.01, 0.06))
     assert changed_thresholds['report']['semaphore'] == 'yellow'
-    assert valtest_stat_significance(None, **changed_thresholds['precomputed'])['report']['semaphore'] == 'red'
-    recalculated = valtest_stat_significance(_sampler(data), **(params | {'value_threshold': 0.5}), **saved['precomputed'])
+    assert valtest_stat_significance_genai(None, **changed_thresholds['precomputed'])['report']['semaphore'] == 'red'
+    recalculated = valtest_stat_significance_genai(_sampler(data), **(params | {'value_threshold': 0.5}), **saved['precomputed'])
     assert recalculated['report']['semaphore'] == 'green'
     assert 'cached_bootstrap_decision' not in recalculated['precomputed']
     new_data = data.assign(score=np.repeat([1.0, 0.0], [115, 5]))
-    recalculated = valtest_stat_significance(_sampler(new_data), **params, **saved['precomputed'])
+    recalculated = valtest_stat_significance_genai(_sampler(new_data), **params, **saved['precomputed'])
     assert recalculated['report']['semaphore'] == 'green'
     assert 'cached_bootstrap_decision' not in recalculated['precomputed']
 
@@ -910,8 +911,8 @@ def test_bootstrap_disagreement_keeps_t_default_and_records_validator_decision()
 def test_bootstrap_override_rejects_empty_reason_and_requires_disagreement():
     """Проверяет условия экспертного выбора бутстрэпа в обычном режиме."""
     data = pd.DataFrame({'score': np.repeat([0.85, 0.9], [60, 60])})
-    default = valtest_stat_significance(_sampler(data), main_column='score', bootstrap_iterations=40)
+    default = valtest_stat_significance_genai(_sampler(data), main_column='score', bootstrap_iterations=40)
     with pytest.raises(ValueError, match='Укажите обоснование'):
-        valtest_stat_significance(None, **default['precomputed'], bootstrap_justification='  ')
+        valtest_stat_significance_genai(None, **default['precomputed'], bootstrap_justification='  ')
     with pytest.raises(ValueError, match='разные светофоры'):
-        valtest_stat_significance(None, **default['precomputed'], bootstrap_justification='Обоснование')
+        valtest_stat_significance_genai(None, **default['precomputed'], bootstrap_justification='Обоснование')
