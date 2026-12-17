@@ -43,7 +43,7 @@ def aggregate_dawid_skene(
         labels = labels.map(lambda value: as_label_set(value) if isinstance(value, SET_LABEL_TYPES) else value)
     integers = canonical_integer_labels(labels)
     labels_to_encode = labels if integers is None else integers
-    # Keep the natural class order for scalar labels and a stable order for sets.
+    # Скалярные метки сортируем, наборы кодируем в порядке первого появления.
     try:
         codes, categories = pd.factorize(labels_to_encode, sort=not set_labels)
     except TypeError:

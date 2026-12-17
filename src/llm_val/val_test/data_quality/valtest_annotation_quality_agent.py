@@ -69,7 +69,6 @@ def valtest_annotation_quality_agent(sampler: tp.Optional[tp.Union[Sampler, tp.D
                                      exec_env: str = 'default',
                                      is_info: bool = True,
                                      criteria_stats: tp.Optional[tp.List[tp.Dict[str, tp.Any]]] = None,
-                                     *,
                                      criteria_specs: tp.Optional[tp.Mapping[str, tp.Mapping[str, tp.Any]]] = None,
                                      dynamic_overlap: tp.Optional[bool] = None,
                                      initial_rating_column: tp.Optional[str] = None,
@@ -316,7 +315,7 @@ def _agreement_by_object(rows):
 
 
 def _ac1(rows, categories):
-    # The Gwet marginal probabilities give equal weight to each object.
+    # При оценке маргинальных вероятностей Gwet AC1 все объекты имеют одинаковый вес.
     probabilities = dict.fromkeys(categories, 0.0)
     for row in rows:
         for label, n in Counter(row).items():
@@ -355,7 +354,8 @@ def _alpha_interval(rows):
         scale = max(abs(value) for row in rows for value in row)
         groups = [np.asarray(row, dtype=float) for row in rows]
     groups = [group / scale for group in groups]
-    # Ordered pair squared differences sum to twice n times the centred sum of squares.
+    # Сумма квадратов разностей по упорядоченным парам равна сумме квадратов
+    # отклонений от среднего, умноженной на 2n, где n — число оценок.
     merged = np.concatenate(groups)
     expected = 2 * len(merged) * np.square(merged - merged.mean()).sum() / (len(merged) - 1)
     observed = sum(2 * len(group) * np.square(group - group.mean()).sum() / (len(group) - 1) for group in groups)
@@ -655,7 +655,7 @@ def _color(value, method, thresholds):
         return 'gray'
     group = 'class' if method in {GWET, CLASS_AGREEMENT} else 'coefficient'
     low, high = thresholds.get(method.partition(' (')[0], thresholds[group])
-    # Allow rounding noise from the coefficient arithmetic at inclusive boundaries.
+    # Учитываем погрешность округления при проверке равенства порогам светофора.
     for bound in (low, high):
         if abs(value - bound) <= 8 * np.finfo(float).eps:
             value = bound

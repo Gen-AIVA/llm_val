@@ -184,7 +184,7 @@ def test_final_label_type_is_aligned_without_creating_extra_categories():
 )
 def test_class_agreement_examples(original_votes, final, initial_count, expected):
     """Проверяет расчёт согласованности в обоих примерах для несбалансированных классов."""
-    # Padding preserves class-0 agreement and pushes the two examples into the imbalance branch.
+    # Добавляем согласованные оценки класса 1, чтобы получить дисбаланс и сохранить согласованность по классу 0.
     padding = 47 if initial_count == 2 else 71
     votes = original_votes + [[1, 1, 1] if initial_count is None else [1, 1]] * padding
     result = _run(_tables(votes, final + [1] * padding, initial_count=initial_count))
