@@ -354,8 +354,7 @@ def _alpha_interval(rows):
         scale = max(abs(value) for row in rows for value in row)
         groups = [np.asarray(row, dtype=float) for row in rows]
     groups = [group / scale for group in groups]
-    # Сумма квадратов разностей по упорядоченным парам равна сумме квадратов
-    # отклонений от среднего, умноженной на 2n, где n — число оценок.
+    
     merged = np.concatenate(groups)
     expected = 2 * len(merged) * np.square(merged - merged.mean()).sum() / (len(merged) - 1)
     observed = sum(2 * len(group) * np.square(group - group.mean()).sum() / (len(group) - 1) for group in groups)
@@ -655,7 +654,7 @@ def _color(value, method, thresholds):
         return 'gray'
     group = 'class' if method in {GWET, CLASS_AGREEMENT} else 'coefficient'
     low, high = thresholds.get(method.partition(' (')[0], thresholds[group])
-    # Учитываем погрешность округления при проверке равенства порогам светофора.
+    
     for bound in (low, high):
         if abs(value - bound) <= 8 * np.finfo(float).eps:
             value = bound
