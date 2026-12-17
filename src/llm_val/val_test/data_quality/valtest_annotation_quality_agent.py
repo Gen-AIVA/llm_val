@@ -1,13 +1,11 @@
 from collections import Counter
 from itertools import combinations
 import typing as tp
-import warnings
 
 import numpy as np
 import pandas as pd
 from sklearn.metrics import cohen_kappa_score
 
-from llm_val.sampler.FastTrackSampler import FastTrackSampler
 from llm_val.sampler.Sampler import Sampler
 from llm_val.utils.annotation_aggregation import (
     SET_LABEL_TYPES,
@@ -27,63 +25,13 @@ CLASS_AGREEMENT = 'Согласованность по классу'
 
 
 def report_valtest_annotation_quality_agent(criteria_stats: tp.List[tp.Dict[str, tp.Any]],
-                                            semaphore_threshold_spear: tp.Tuple[float, float]=(0.3, 0.6),
-                                            semaphore_threshold_krip: tp.Tuple[float, float]=(0.1, 0.4),
-                                            semaphore_threshold_cohen: tp.Tuple[float, float]=(0.4, 0.8),
-                                            semaphore_threshold_fleiss: tp.Tuple[float, float]=(0.4, 0.8),
-                                            is_info: bool=False,
-                                            *, thresholds: tp.Optional[tp.Mapping] = None) -> tp.Dict[str, tp.Any]:
-    '''
-    Формирует отчёт в формате llm_val.
-    Параметры:
-        criteria_stats: Список словарей по критериям с ключами 'criterion',
-            'check' и 'value'
-        semaphore_threshold_spear: Границы светофора для корреляции Спирмена
-        semaphore_threshold_krip: Границы светофора для альфы Криппендорфа
-        semaphore_threshold_cohen: Границы светофора для Каппы Коэна
-        semaphore_threshold_fleiss: Границы светофора для Каппы Флейса
-        is_info: True, если тест информативный
-        thresholds: Границы для результатов методики GenAI
-    Результат:
-        Отчёт в формате llm_val.
-    '''
-    if thresholds is None:
-        table, color = _compact_report_table(
-            criteria_stats, is_info, semaphore_threshold_spear, semaphore_threshold_krip,
-            semaphore_threshold_cohen, semaphore_threshold_fleiss,
-        )
-    else:
-        table, color = _agreement_report_table(criteria_stats, is_info, thresholds)
-    return {'semaphore': color, 'result_plots': [], 'result_dataframes': [table]}
-
-
-def _compact_report_table(criteria_stats, is_info, semaphore_threshold_spear, semaphore_threshold_krip,
-                          semaphore_threshold_cohen, semaphore_threshold_fleiss):
-    thresholds = {
-        'Попарный коэф. Спирмена': semaphore_threshold_spear,
-        ALPHA: semaphore_threshold_krip,
-        COHEN: semaphore_threshold_cohen,
-        FLEISS: semaphore_threshold_fleiss,
-    }
-    is_multi_criteria = len(criteria_stats) > 1
-    checks, values, colors = [], [], []
-    for stat in criteria_stats:
-        value = stat['value']
-        missing = pd.isna(value)
-        color = 'gray' if is_info or missing else semaphore_by_threshold(value, thresholds[stat['check']])
-        check_name = (f'{stat["check"]} ({stat["criterion"]})'
-                      if is_multi_criteria else stat['check'])
-        checks.append(check_name)
-        values.append(None if missing else value)
-        colors.append(color)
-    df = pd.DataFrame({'Наименование проверки': checks,
-                       'Согласие': values,
-                       'Светофор': colors})
-    return df, worst_semaphore(colors)
-
-
-def _agreement_report_table(rows, is_info, thresholds):
-    colored_rows = [(row, 'gray' if is_info else _color(row['value'], row['check'], thresholds)) for row in rows]
+                                            *,
+                                            thresholds: tp.Mapping[str, tp.Tuple[float, float]],
+                                            is_info: bool = False) -> tp.Dict[str, tp.Any]:
+    """Формирует отчёт по согласованности и выбирает худший светофор основных проверок."""
+    colored_rows = [
+        (row, 'gray' if is_info else _color(row['value'], row['check'], thresholds)) for row in criteria_stats
+    ]
     table = pd.DataFrame(
         [
             {
@@ -105,16 +53,16 @@ def _agreement_report_table(rows, is_info, thresholds):
             for row, color in colored_rows
         ]
     )
-    return table.astype(object).where(table.notna(), None), worst_semaphore(
-        [color for row, color in colored_rows if row['primary']]
-    )
+    return {
+        'semaphore': worst_semaphore([color for row, color in colored_rows if row['primary']]),
+        'result_plots': [],
+        'result_dataframes': [table.astype(object).where(table.notna(), None)],
+    }
 
 
 def valtest_annotation_quality_agent(sampler: tp.Optional[tp.Union[Sampler, tp.Dict[str, tp.Any]]],
                                      data_type: str = 'test',
-                                     min_periods: tp.Optional[int] = None,
                                      metric_columns: tp.Optional[tp.List[str]] = None,
-                                     semaphore_threshold_spear: tp.Optional[tp.Tuple[float, float]] = None,
                                      semaphore_threshold_krip: tp.Optional[tp.Tuple[float, float]] = None,
                                      semaphore_threshold_cohen: tp.Optional[tp.Tuple[float, float]] = None,
                                      semaphore_threshold_fleiss: tp.Optional[tp.Tuple[float, float]] = None,
@@ -123,25 +71,28 @@ def valtest_annotation_quality_agent(sampler: tp.Optional[tp.Union[Sampler, tp.D
                                      criteria_stats: tp.Optional[tp.List[tp.Dict[str, tp.Any]]] = None,
                                      *,
                                      criteria_specs: tp.Optional[tp.Mapping[str, tp.Mapping[str, tp.Any]]] = None,
-                                     final_labels: tp.Optional[tp.Union[pd.DataFrame, tp.Dict[str, tp.Any]]] = None,
                                      dynamic_overlap: tp.Optional[bool] = None,
                                      initial_rating_column: tp.Optional[str] = None,
                                      rating_order_column: tp.Optional[str] = None,
                                      semaphore_thresholds: tp.Optional[tp.Mapping[str, tp.Tuple[float, float]]] = None,
-                                     cached_parameters: tp.Optional[tp.Dict[str, tp.Any]] = None,
                                      **kwargs) -> tp.Dict[str, tp.Dict[str, tp.Any]]:
     """Оценивает согласованность асессоров по тесту 5.3.2 методики GenAI.
 
-    В criteria_specs для каждого столбца задаются шкала (nominal, ordinal,
-    interval или multilabel), категории, веса каппы Коэна (linear или quadratic)
-    и способ расчёта для многометочной разметки (per_label или jaccard).
-    Порядок текстовых меток задаётся списком категорий. По умолчанию три
-    и более разных числовых меток дают порядковую шкалу. Это относится
-    и к строкам с канонической записью целых чисел, например '0', '1', '2'.
+    criteria_specs позволяет переопределить настройки отдельных столбцов.
+    По умолчанию тест определяет шкалу и набор меток по данным. Три и более
+    разных числовых меток, включая строки '0', '1', '2', считаются порядковыми.
+    В scale можно явно задать nominal, ordinal, interval или multilabel.
+    Например, для числовых кодов категорий можно указать nominal, а для
+    количественных измерений — interval.
+    Параметр categories задаёт допустимые метки и их порядок для порядковой
+    шкалы. Для упорядоченного Categorical порядок берётся из типа столбца.
+    Веса каппы Коэна по умолчанию linear, а многометочный расчёт — per_label.
+    Параметры weights и multilabel_method позволяют выбрать quadratic и jaccard.
 
-    Финальные метки Дэвида–Скина передаются через y семплера с идентификатором
-    session_id или через final_labels. При их отсутствии тест агрегирует все
-    валидные оценки, включая оценки арбитров.
+    Финальные метки Дэвида–Скина берутся из y семплера. Идентификатор
+    session_id передаётся столбцом или именованным индексом DataFrame.
+    При отсутствии финальных меток тест агрегирует все валидные оценки,
+    включая оценки арбитров.
 
     При динамическом перекрытии первоначальные оценки отмечаются в is_initial
     или в столбце initial_rating_column. Порядок оценок можно задать через
@@ -152,26 +103,9 @@ def valtest_annotation_quality_agent(sampler: tp.Optional[tp.Union[Sampler, tp.D
 
     По умолчанию is_info=True даёт серый светофор. В обычном режиме итоговый
     цвет определяется по худшей основной проверке. Явно заданные пороги
-    для альфы и капп имеют приоритет над общим порогом. Порог Спирмена
-    применяется при оформлении сохранённых результатов с этой проверкой.
+    для альфы и капп имеют приоритет над общим порогом. Параметр criteria_stats
+    позволяет повторно оформить результат того же расчёта.
     """
-    detailed_stats = bool(criteria_stats) and all('primary' in row for row in criteria_stats)
-    if sampler is None and criteria_stats is not None and not detailed_stats:
-        report = report_valtest_annotation_quality_agent(
-            criteria_stats, is_info=is_info,
-            semaphore_threshold_spear=semaphore_threshold_spear or (0.3, 0.6),
-            semaphore_threshold_krip=semaphore_threshold_krip or (0.1, 0.4),
-            semaphore_threshold_cohen=semaphore_threshold_cohen or (0.4, 0.8),
-            semaphore_threshold_fleiss=semaphore_threshold_fleiss or (0.4, 0.8),
-        )
-        return {'report': report, 'precomputed': {'criteria_stats': criteria_stats}}
-    if min_periods is not None or semaphore_threshold_spear is not None:
-        warnings.warn(
-            'Текущая методика согласованности не использует параметры Спирмена '
-            'min_periods и semaphore_threshold_spear.',
-            FutureWarning,
-            stacklevel=2,
-        )
     default_thresholds = {'coefficient': (0.4, 0.7), 'class': (0.4, 0.8)}
     if semaphore_thresholds and set(semaphore_thresholds) - default_thresholds.keys():
         raise ValueError('Допустимые группы границ светофора: coefficient и class.')
@@ -183,58 +117,20 @@ def valtest_annotation_quality_agent(sampler: tp.Optional[tp.Union[Sampler, tp.D
         for low, high in thresholds.values():
             if not -1 <= low < high <= 1:
                 raise ValueError('Границы светофора должны удовлетворять условию −1 ≤ low < high ≤ 1.')
-    specs = {column: dict(spec) for column, spec in (criteria_specs or {}).items()}
-    for spec in specs.values():
-        if isinstance(spec.get('categories'), (tuple, np.ndarray, pd.Index)):
-            spec['categories'] = list(spec['categories'])
-    parameters = {
-        'data_type': data_type, 'metric_columns': list(metric_columns) if metric_columns is not None else None,
-        'criteria_specs': specs, 'dynamic_overlap': dynamic_overlap,
-        'initial_rating_column': initial_rating_column, 'rating_order_column': rating_order_column,
-        'explicit_final_labels': final_labels is not None,
-    }
-    use_saved = detailed_stats and (
-        sampler is None or (cached_parameters == parameters and final_labels is None)
-    )
-    if use_saved:
-        parameters = cached_parameters
-    else:
+    if criteria_stats is None:
         if sampler is None:
             raise ValueError('Для расчёта требуются индивидуальные оценки асессоров.')
         sample = sampler[data_type] if exec_env == 'sberds' or isinstance(sampler, dict) else getattr(sampler, data_type)
-        if final_labels is None and data_type == 'test' and isinstance(sampler, FastTrackSampler):
-            final_labels = getattr(sampler, 'final_labels', None)
-        final = sample.get('y') if final_labels is None else final_labels
         ratings = pd.DataFrame(sample.get('X'))
+        final = pd.DataFrame(sample.get('y'))
         criteria_stats = _agreement_stats(
-            ratings, _as_final_table(final, ratings), metric_columns, specs,
+            ratings, final, metric_columns, criteria_specs or {},
             dynamic=dynamic_overlap, flag=initial_rating_column, order=rating_order_column,
         )
     return {
         'report': report_valtest_annotation_quality_agent(criteria_stats, is_info=is_info, thresholds=thresholds),
-        'precomputed': {'criteria_stats': criteria_stats, 'cached_parameters': parameters},
+        'precomputed': {'criteria_stats': criteria_stats},
     }
-
-
-def _as_final_table(final, ratings):
-    table = pd.DataFrame(final)
-    keyed_mapping = isinstance(final, dict) and any(isinstance(labels, dict) for labels in final.values())
-    if not keyed_mapping or 'session_id' not in ratings or 'session_id' in table:
-        return table
-    sessions = pd.Index(ratings['session_id'].dropna().unique())
-    if pd.api.types.infer_dtype(table.index) != 'string':
-        matching = table.index.isin(sessions)
-        return table.loc[matching].rename_axis('session_id') if matching.any() else table
-    keys = sessions.map(str)
-    ambiguous = keys.duplicated(keep=False)
-    if table.index.isin(keys[ambiguous]).any():
-        raise ValueError('Неоднозначные ключи финальных меток. Передайте session_id отдельным столбцом.')
-    matching = table.index.isin(keys)
-    if not matching.any():
-        return table
-    mapped = table.loc[matching]
-    mapped.index = sessions[~ambiguous].take(keys[~ambiguous].get_indexer(mapped.index))
-    return mapped.rename_axis('session_id')
 
 
 def _agreement_stats(data, final, columns, specs, *, dynamic, flag, order):
@@ -723,7 +619,7 @@ def _annotate(rows, column, spec, ratings):
         )
 
 
-def _criterion_final_labels(final, column, sessions, ratings):
+def _aggregated_labels(final, column, sessions, ratings):
     labels = _final_series(final, column, sessions)
     if labels is None:
         return _dawid_skene(ratings['aggregation'])
@@ -739,7 +635,7 @@ def _criterion_results(data, final, column, options, *, sessions, dynamic, flag,
         )
         labels, source = (None, '')
         if requires_final:
-            labels, source = _criterion_final_labels(final, column, sessions, ratings)
+            labels, source = _aggregated_labels(final, column, sessions, ratings)
             if labels is None or labels.dropna().empty:
                 reason = source if labels is None else 'Нет валидных финальных меток.'
                 return list(_annotate([_row('Применимость', comment=reason)], column, spec, ratings))
@@ -765,207 +661,3 @@ def _color(value, method, thresholds):
             value = bound
             break
     return semaphore_by_threshold(value, (low, high), left_border_is_bigger=False, right_border_is_bigger=False)
-
-
-def compute_agreement_stats(sampler: tp.Union[Sampler, tp.Dict[str, tp.Any]],
-                            data_type: str,
-                            min_periods: int,
-                            metric_columns: tp.Optional[tp.List[str]],
-                            exec_env: str) -> tp.List[tp.Dict[str, tp.Any]]:
-    '''
-    Вычисление статистик согласованности асессоров по каждому критерию
-    Параметры:
-        sampler: Объект класса Sampler или словарь с данными
-        data_type: Тип данных, на которых производится расчет метрики.
-            Указывается имя атрибута семплера.
-        min_periods: Минимальное количество наблюдений для корреляции Спирмена
-        metric_columns: Список колонок с метриками
-        exec_env: Среда исполнения
-    Результат:
-        Список словарей по критериям с ключами 'criterion', 'check' и 'value'
-    '''
-    x_data = (pd.DataFrame.from_dict(sampler[data_type]['X'])
-              if exec_env == 'sberds'
-              else getattr(sampler, data_type)['X'])
-    if metric_columns is None:
-        metric_columns = list(
-            x_data.columns[x_data.columns.str.endswith('_metric')])
-    agg_data = x_data[['assessor_id', 'session_id'] + metric_columns]
-    n_assessors = agg_data['assessor_id'].nunique()
-    criteria_stats = []
-    for metric_column in metric_columns:
-        check = select_agreement_check(agg_data, metric_column, n_assessors)
-        value = compute_criterion_value(
-            agg_data, metric_column, check, min_periods)
-        criteria_stats.append({'criterion': metric_column,
-                               'check': check,
-                               'value': value})
-    return criteria_stats
-
-
-def compute_criterion_value(df: pd.DataFrame,
-                            metric_column: str,
-                            check: str,
-                            min_periods: int) -> float:
-    '''
-    Расчет значения согласия по одному критерию выбранной проверкой
-    Параметры:
-        df: DataFrame с колонками assessor_id, session_id и метриками
-        metric_column: Название колонки с метрикой критерия
-        check: Наименование выбранной проверки
-        min_periods: Минимальное количество наблюдений для корреляции Спирмена
-    Результат:
-        Значение согласия по критерию
-    '''
-    check_to_func = {
-        'Попарный коэф. Спирмена': lambda: spearman_pair_correlation(
-            df, metric_column, min_periods),
-        'Альфа Криппендорфа': lambda: krippendorff_alpha(df, metric_column),
-        'Каппа Коэна': lambda: cohen_kappa_pair(df, metric_column),
-        'Каппа Флейса': lambda: fleiss_kappa_calc(df, metric_column)}
-    return check_to_func[check]()
-
-
-def classify_annotation_type(markup_column: pd.Series) -> str:
-    '''
-    Классификация типа разметки
-    Параметры:
-        markup_column: Series с данными разметки по одной из колонок
-    Результат:
-        Тип разметки: 'nominal', 'ordinal' или 'binary'
-    '''
-    clean_column = markup_column.dropna()
-    num_unique = clean_column.nunique()
-    is_numeric = not pd.to_numeric(clean_column, errors='coerce').isna().any()
-    result = ('binary' if num_unique == 2
-              else 'ordinal' if is_numeric
-              else 'nominal')
-    return result
-
-
-def select_agreement_check(df: pd.DataFrame,
-                           metric_column: str,
-                           n_assessors: int) -> str:
-    '''
-    Выбор проверки согласия по типу разметки и перекрытию для критерия
-    Параметры:
-        df: DataFrame с колонками assessor_id, session_id и метриками
-        metric_column: Название колонки с метрикой критерия
-        n_assessors: Количество уникальных асессоров
-    Результат:
-        Наименование проверки для критерия
-    '''
-    column_type = classify_annotation_type(df[metric_column])
-    clean_data = df.dropna(subset=['assessor_id', metric_column])
-    overlaps = clean_data.groupby('session_id')['assessor_id'].nunique()
-    is_full_overlap = (len(overlaps) > 0
-                       and bool((overlaps == n_assessors).all()))
-    type_to_check = {'ordinal': 'Попарный коэф. Спирмена',
-                     'nominal': 'Альфа Криппендорфа'}
-    return type_to_check.get(
-        column_type,
-        'Каппа Флейса' if is_full_overlap else 'Каппа Коэна')
-
-
-def encode_nominal_labels(df: pd.DataFrame,
-                          metric_column: str) -> pd.DataFrame:
-    '''
-    Кодирование произвольных меток критерия в числовые коды
-    Параметры:
-        df: DataFrame с колонками assessor_id, session_id и метриками
-        metric_column: Название колонки с метрикой критерия
-    Результат:
-        DataFrame с числовыми кодами меток вместо исходных значений
-    '''
-    encoded = df[['assessor_id', 'session_id', metric_column]].copy()
-    labels = encoded[metric_column].dropna().astype(str)
-    mapping = {label: code for code, label
-               in enumerate(sorted(labels.unique()))}
-    encoded[metric_column] = encoded[metric_column].map(
-        lambda label: mapping[str(label)] if pd.notna(label) else np.nan)
-    return encoded
-
-
-def krippendorff_alpha(df: pd.DataFrame,
-                       metric_column: str) -> float:
-    '''
-    Вычисление альфы Криппендорфа для неупорядоченного критерия
-    Параметры:
-        df: DataFrame с колонками assessor_id, session_id и метриками
-        metric_column: Название колонки с неупорядоченной метрикой критерия
-    Результат:
-        Коэффициент альфа Криппендорфа
-    '''
-    rows = _label_rows(_encoded_ratings(df, metric_column))
-    value = _nominal_alpha([row for row in rows if len(row) >= 2])
-    return np.nan if value is None else value
-
-
-def spearman_pair_correlation(df: pd.DataFrame,
-                              metric_column: str,
-                              min_periods: int=1) -> float:
-    '''
-    Вычисление попарного коэффициента корреляции Спирмена
-    Параметры:
-        df: DataFrame с колонками assessor_id, session_id и метриками
-        metric_column: Название колонки с упорядоченной метрикой критерия
-        min_periods: Минимальное количество не np.nan элементов
-            для подсчета корреляции Спирмена между асессорами
-    Результат:
-        Коэффициент Спирмена
-    '''
-    test_data = pd.pivot_table(df,
-                               values=metric_column,
-                               index='assessor_id',
-                               columns='session_id',
-                               aggfunc='first').T
-    corr_matrix = test_data.corr(
-        method='spearman', min_periods=min_periods).to_numpy()
-    correlations_sum = (np.nansum(np.triu(corr_matrix))
-                        - np.nansum(np.diagonal(corr_matrix)))
-    cnt = (np.triu(~np.isnan(corr_matrix)).sum()
-           - np.diagonal(~np.isnan(corr_matrix)).sum())
-    return correlations_sum / cnt if cnt != 0 else np.nan
-
-
-def cohen_kappa_pair(df: pd.DataFrame,
-                     metric_column: str) -> float:
-    '''
-    Вычисление Каппы Коэна для бинарного критерия
-    Параметры:
-        df: DataFrame с колонками assessor_id, session_id и метриками
-        metric_column: Название колонки с бинарной метрикой критерия
-    Результат:
-        Значение Каппы Коэна
-    '''
-    matrix = _encoded_ratings(df, metric_column)
-    categories = sorted(set(matrix.stack()))
-    kappas = []
-    for first_ann, second_ann in combinations(matrix.columns, 2):
-        pair = matrix[[first_ann, second_ann]].dropna()
-        kappa = _cohen(pair, categories)
-        if kappa is not None:
-            kappas.append(kappa)
-    return float(np.mean(kappas)) if kappas else np.nan
-
-
-def fleiss_kappa_calc(df: pd.DataFrame,
-                      metric_column: str) -> float:
-    '''
-    Вычисление Каппы Флейса для бинарного критерия
-    Параметры:
-        df: DataFrame с колонками assessor_id, session_id и метриками
-        metric_column: Название колонки с бинарной метрикой критерия
-    Результат:
-        Значение Каппы Флейса
-    '''
-    matrix = _encoded_ratings(df, metric_column).dropna()
-    value = _fleiss(_label_rows(matrix))
-    return np.nan if value is None else value
-
-
-def _encoded_ratings(df, metric_column):
-    return pd.pivot_table(
-        encode_nominal_labels(df, metric_column), values=metric_column,
-        index='session_id', columns='assessor_id', aggfunc='first',
-    )

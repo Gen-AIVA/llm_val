@@ -149,15 +149,18 @@ def test_imbalanced_ac1_does_not_weight_objects_by_number_of_ratings():
     assert row['value'] == pytest.approx((observed - chance) / (1 - chance))
 
 
-@pytest.mark.parametrize('as_json', [False, True])
-def test_final_labels_are_carried_through_sberds_mapping(as_json):
-    """Проверяет сопоставление финальных меток с числовыми ID сессий после сериализации."""
+@pytest.mark.parametrize('y_format', ['named_index', 'column', 'json'])
+def test_sberds_y_matches_aggregated_labels_by_session_id(y_format):
+    """Проверяет поддерживаемые форматы передачи session_id в SberDS."""
     tables = _tables([[0, 0]] * 24 + [[0, 1]], [0] * 24 + [1])
     tables['X']['session_id'] += 17
     tables['y'].index += 17
-    payload = {name: table.to_dict() for name, table in tables.items()}
-    payload['y'][COLUMN][999] = 1
-    if as_json:
+    y = tables['y'].copy()
+    y.loc[999, COLUMN] = 1
+    payload = {'X': tables['X'].to_dict(), 'y': y}
+    if y_format != 'named_index':
+        payload['y'] = y.reset_index().to_dict()
+    if y_format == 'json':
         payload = json.loads(json.dumps(payload))
     native = _run(tables)['precomputed']
     serialized = valtest_annotation_quality_agent({'test': payload}, exec_env='sberds')['precomputed']
@@ -389,8 +392,8 @@ def test_fasttrack_sampler_preserves_rating_categories(dawid_skene_inputs, first
     assert set(ratings['label']) == {0, 1}
 
 
-def test_fasttrack_sampler_keeps_final_labels_for_all_criteria(dawid_skene_inputs):
-    """Проверяет полноту финальных меток второго критерия при пропуске в первом."""
+def test_target_rate_uses_only_valid_aggregated_labels_in_y(dawid_skene_inputs):
+    """Проверяет знаменатель target rate по валидным меткам в y семплера."""
     from llm_val.sampler.FastTrackSampler import FastTrackSampler
     from llm_val.scorer.UniversalScorer import UniversalScorer
     from llm_val.utils.metrics import METRICS
@@ -409,14 +412,12 @@ def test_fasttrack_sampler_keeps_final_labels_for_all_criteria(dawid_skene_input
     assert sampler.test['y'].index.tolist() == [17, 25]
     scorer = UniversalScorer({'single_mean': METRICS['single_mean']})
     assert scorer.calc(sampler)['single_mean_final_metric'] == 1.0
-    finals = sampler.final_labels
-    assert finals[COLUMN].to_dict() == {17: 0, 25: 1, 49: 1}
-    assert pd.isna(finals.loc[49, 'final_metric'])
+    assert sampler.test['y'][COLUMN].to_dict() == {17: 0, 25: 1}
     rows = _rows(valtest_annotation_quality_agent(sampler, metric_columns=[COLUMN]), 'Target rate')
-    assert {row['label']: row['target_rate'] for row in rows} == pytest.approx({'0': 1 / 3, '1': 2 / 3})
+    assert {row['label']: row['target_rate'] for row in rows} == {'0': 0.5, '1': 0.5}
     sampler.test['y'].loc[25, COLUMN] = 0
     rows = _rows(valtest_annotation_quality_agent(sampler, metric_columns=[COLUMN]), 'Target rate')
-    assert {row['label']: row['target_rate'] for row in rows} == pytest.approx({'0': 2 / 3, '1': 1 / 3})
+    assert {row['label']: row['target_rate'] for row in rows} == {'0': 1.0, '1': 0.0}
 
 
 def test_multilabel_final_label_sources_use_same_aggregation(dawid_skene_inputs):
@@ -490,14 +491,3 @@ def test_saved_agreement_can_be_reused_with_sampler():
     result = valtest_annotation_quality_agent(sampler, **cache, is_info=False)
     assert result['precomputed'] == cache
     assert result['report']['semaphore'] == 'yellow'
-    changed = _run(tables, criteria_specs={COLUMN: {'scale': 'ordinal'}}, **cache)
-    (weighted,) = _rows(changed)
-    assert weighted['check'] == f'{COHEN} (linear)'
-
-
-def test_compact_saved_agreement_can_be_rendered_without_sampler():
-    """Проверяет оформление сохранённых строк прежнего формата в информативном режиме."""
-    rows = [{'criterion': COLUMN, 'check': COHEN, 'value': 0.5}]
-    result = valtest_annotation_quality_agent(None, criteria_stats=rows)
-    assert result['precomputed']['criteria_stats'] == rows
-    assert result['report']['semaphore'] == 'gray'

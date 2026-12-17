@@ -19,7 +19,6 @@ class FastTrackSampler(Sampler):
             test: Тестовый набор данных в широком формате
             n_iter: Число итераций алгоритма Дэвида–Скина
         '''
-        self._n_iter = n_iter
         test = self._preproc(test, n_iter)
         super().__init__(test=test)
 
@@ -41,27 +40,8 @@ class FastTrackSampler(Sampler):
         x_data = self._wide_to_long(df, assessor_groups, other_columns)
         metric_columns = [col for col in x_data.columns
                           if col.endswith('_metric')]
-        labels = self._aggregate_dawid_skene(x_data, metric_columns, n_iter)
-        y_data = pd.DataFrame()
-        for metric_col, scores in labels.items():
-            y_data[metric_col] = scores
-        y_data.index.name = 'session_id'
+        y_data = self._aggregate_dawid_skene(x_data, metric_columns, n_iter)
         return {'X': x_data, 'y': y_data}
-
-    @property
-    def final_labels(self) -> pd.DataFrame:
-        """Возвращает финальные метки, включая сессии вне корзины для расчёта качества."""
-        x_data, y_data = self.test['X'], self.test['y']
-        metrics = [column for column in y_data if column in x_data and column.endswith('_metric')]
-        omitted = x_data.loc[~x_data['session_id'].isin(y_data.index), metrics]
-        metrics = omitted.columns[omitted.notna().any()].tolist()
-        if not metrics or y_data.index.name != 'session_id':
-            return y_data
-        labels = self._aggregate_dawid_skene(x_data, metrics, getattr(self, '_n_iter', 100))
-        additional = pd.DataFrame({
-            name: scores.loc[~scores.index.isin(y_data.index)].astype(object) for name, scores in labels.items()
-        })
-        return pd.concat([y_data.astype(object), additional]).rename_axis('session_id')
 
     def _split_columns(self,
                        df: pd.DataFrame) -> tp.Tuple[tp.Dict, tp.List[str]]:
@@ -110,7 +90,7 @@ class FastTrackSampler(Sampler):
     def _aggregate_dawid_skene(self,
                                x_data: pd.DataFrame,
                                metric_columns: tp.List[str],
-                               n_iter: int) -> tp.Dict[str, pd.Series]:
+                               n_iter: int) -> pd.DataFrame:
         '''
         Агрегация меток асессоров методом Дэвида–Скина
         Параметры:
@@ -120,12 +100,13 @@ class FastTrackSampler(Sampler):
         Результат:
             Агрегированные по session_id метки каждого критерия
         '''
-        final_labels = {}
+        y_data = pd.DataFrame()
         for metric_col in metric_columns:
             long_df = x_data[['session_id', 'assessor_id', metric_col]].rename(columns={
                 'session_id': 'task',
                 'assessor_id': 'worker',
                 metric_col: 'label'
             })
-            final_labels[metric_col] = aggregate_dawid_skene(long_df, n_iter=n_iter, numeric_strings=True)
-        return final_labels
+            y_data[metric_col] = aggregate_dawid_skene(long_df, n_iter=n_iter, numeric_strings=True)
+        y_data.index.name = 'session_id'
+        return y_data
